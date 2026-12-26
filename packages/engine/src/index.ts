@@ -1,0 +1,83 @@
+export * from "./types.js";
+export {
+  colToLabel,
+  labelToCol,
+  toCellRef,
+  parseCellRef,
+  parseLiteralValue,
+  recalculateCells,
+} from "./formula.js";
+export { formatCellValue, sheetToCsv } from "./csv.js";
+
+import { parseCellRef, recalculateCells, toCellRef } from "./formula.js";
+import type { CellData, SheetData, WorkbookState } from "./types.js";
+
+export function createInitialWorkbook(): WorkbookState {
+  return {
+    activeSheetId: "sheet-1",
+    sheets: [
+      {
+        id: "sheet-1",
+        name: "Sheet1",
+        cells: {},
+        rowCount: 50,
+        colCount: 26,
+      },
+    ],
+  };
+}
+
+export function getActiveSheet(workbook: WorkbookState): SheetData {
+  const active = workbook.sheets.find(
+    (sheet) => sheet.id === workbook.activeSheetId,
+  );
+  return active ?? workbook.sheets[0];
+}
+
+export function normalizeCellRef(ref: string): string {
+  const coord = parseCellRef(ref);
+  return coord ? toCellRef(coord.row, coord.col) : ref.trim().toUpperCase();
+}
+
+export function getCell(
+  sheet: SheetData,
+  ref: string,
+): CellData | undefined {
+  return sheet.cells[normalizeCellRef(ref)];
+}
+
+export function setSheetCellRaw(
+  sheet: SheetData,
+  ref: string,
+  raw: string,
+): SheetData {
+  const normalizedRef = normalizeCellRef(ref);
+  const nextRawCells: Record<string, CellData> = { ...sheet.cells };
+
+  if (raw === "") {
+    delete nextRawCells[normalizedRef];
+  } else {
+    nextRawCells[normalizedRef] = { raw, value: null };
+  }
+
+  return {
+    ...sheet,
+    cells: recalculateCells(nextRawCells),
+  };
+}
+
+export function setCellRaw(
+  workbook: WorkbookState,
+  ref: string,
+  raw: string,
+): WorkbookState {
+  const activeSheet = getActiveSheet(workbook);
+  const updatedSheet = setSheetCellRaw(activeSheet, ref, raw);
+
+  return {
+    ...workbook,
+    sheets: workbook.sheets.map((sheet) =>
+      sheet.id === updatedSheet.id ? updatedSheet : sheet,
+    ),
+  };
+}
