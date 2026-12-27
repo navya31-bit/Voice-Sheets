@@ -3,6 +3,7 @@ import type { CSSProperties, KeyboardEvent, RefObject } from 'react'
 import {
   colToLabel,
   formatCellValue,
+  getVisibleRows,
   toCellRef,
   type CellCoord,
   type CellData,
@@ -198,6 +199,7 @@ interface SpreadsheetGridProps {
   onJumpSelection: (row: number, col: number) => void
   onClearSelected: () => void
   onCancelFormatPainter?: () => void
+  onClearFilters?: () => void
 }
 
 export function SpreadsheetGrid({
@@ -217,15 +219,13 @@ export function SpreadsheetGrid({
   onJumpSelection,
   onClearSelected,
   onCancelFormatPainter,
+  onClearFilters,
 }: SpreadsheetGridProps) {
   const cols = useMemo(
     () => Array.from({ length: sheet.colCount }, (_, c) => c),
     [sheet.colCount],
   )
-  const rows = useMemo(
-    () => Array.from({ length: sheet.rowCount }, (_, r) => r),
-    [sheet.rowCount],
-  )
+  const visibleRows = useMemo(() => getVisibleRows(sheet), [sheet])
 
   const handleGridKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (editingCoord !== null) {
@@ -327,44 +327,70 @@ export function SpreadsheetGrid({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
-            <tr key={row}>
-              <th
-                scope="row"
-                className={`row-header ${selectedCoord.row === row ? 'is-active-header' : ''}`}
-              >
-                {row + 1}
-              </th>
-              {cols.map((col) => {
-                const cellRef = toCellRef(row, col)
-                const isSelected =
-                  selectedCoord.row === row && selectedCoord.col === col
-                const isEditing =
-                  editingCoord !== null &&
-                  editingCoord.row === row &&
-                  editingCoord.col === col
-
-                return (
-                  <GridCell
-                    key={cellRef}
-                    row={row}
-                    col={col}
-                    cellRef={cellRef}
-                    cell={sheet.cells[cellRef]}
-                    isSelected={isSelected}
-                    isEditing={isEditing}
-                    editValue={isEditing ? editValue : ''}
-                    onSelect={onSelect}
-                    onStartEdit={onStartEdit}
-                    onEditChange={onEditChange}
-                    onCommitEdit={onCommitEdit}
-                    onCancelEdit={onCancelEdit}
-                    onBlurEdit={onBlurEdit}
-                  />
-                )
-              })}
+          {visibleRows.length === 0 ? (
+            <tr className="empty-filter-row">
+              <td colSpan={sheet.colCount + 1} className="empty-filter-cell">
+                <span>No rows match the active filters.</span>
+                {onClearFilters ? (
+                  <button
+                    type="button"
+                    className="sf-btn"
+                    onClick={onClearFilters}
+                  >
+                    Clear Filters
+                  </button>
+                ) : null}
+              </td>
             </tr>
-          ))}
+          ) : (
+            visibleRows.map((row, visibleIndex) => {
+              const hasHiddenGap =
+                visibleIndex > 0 && visibleRows[visibleIndex - 1] !== row - 1
+              return (
+                <tr
+                  key={row}
+                  aria-rowindex={row + 1}
+                  className={hasHiddenGap ? 'has-hidden-gap' : undefined}
+                >
+                  <th
+                    scope="row"
+                    className={`row-header ${selectedCoord.row === row ? 'is-active-header' : ''}`}
+                    title={`Row ${row + 1}`}
+                  >
+                    {row + 1}
+                  </th>
+                  {cols.map((col) => {
+                    const cellRef = toCellRef(row, col)
+                    const isSelected =
+                      selectedCoord.row === row && selectedCoord.col === col
+                    const isEditing =
+                      editingCoord !== null &&
+                      editingCoord.row === row &&
+                      editingCoord.col === col
+
+                    return (
+                      <GridCell
+                        key={cellRef}
+                        row={row}
+                        col={col}
+                        cellRef={cellRef}
+                        cell={sheet.cells[cellRef]}
+                        isSelected={isSelected}
+                        isEditing={isEditing}
+                        editValue={isEditing ? editValue : ''}
+                        onSelect={onSelect}
+                        onStartEdit={onStartEdit}
+                        onEditChange={onEditChange}
+                        onCommitEdit={onCommitEdit}
+                        onCancelEdit={onCancelEdit}
+                        onBlurEdit={onBlurEdit}
+                      />
+                    )
+                  })}
+                </tr>
+              )
+            })
+          )}
         </tbody>
       </table>
     </div>

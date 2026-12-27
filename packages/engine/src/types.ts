@@ -33,12 +33,29 @@ export interface CellData {
   format?: CellFormat;
 }
 
+export type SortDirection = "asc" | "desc";
+
+export interface SortSpec {
+  col: number; // 0-based
+  direction: SortDirection;
+}
+
+export type FilterOperator = "eq" | "neq" | "gt" | "lt" | "contains";
+
+export interface ColumnFilter {
+  col: number; // 0-based
+  operator: FilterOperator;
+  value: string;
+}
+
 export interface SheetData {
   id: string;
   name: string;
   cells: Record<string, CellData>; // key: "A1", "B2", etc.
   rowCount: number;
   colCount: number;
+  filters?: ColumnFilter[];
+  sortState?: SortSpec[];
 }
 
 export interface WorkbookState {
