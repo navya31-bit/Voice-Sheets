@@ -4,9 +4,28 @@ export {
   labelToCol,
   toCellRef,
   parseCellRef,
+  tokenize,
+  expandRange,
+  parseFormula,
+  evaluateFormulaAst,
+  evaluateFormula,
+  evaluateCellData,
   parseLiteralValue,
-  recalculateCells,
+  FormulaError,
+  type Token,
+  type FormulaNode,
 } from "./formula.js";
+export {
+  extractAstDependencies,
+  extractFormulaDependencies,
+  buildDependencyGraph,
+  getAffectedCells,
+  computeEvaluationPlan,
+  recalculateAffectedCells,
+  recalculateCells,
+  type DependencyGraph,
+  type EvaluationPlan,
+} from "./dag.js";
 export { formatCellValue, sheetToCsv } from "./csv.js";
 export {
   addSheet,
@@ -16,7 +35,8 @@ export {
 } from "./sheets.js";
 export { WorkbookHistory } from "./history.js";
 
-import { parseCellRef, recalculateCells, toCellRef } from "./formula.js";
+import { recalculateAffectedCells } from "./dag.js";
+import { parseCellRef, toCellRef } from "./formula.js";
 import type { CellData, SheetData, WorkbookState } from "./types.js";
 
 export function createInitialWorkbook(): WorkbookState {
@@ -75,7 +95,7 @@ export function setSheetCellRaw(
 
   return {
     ...sheet,
-    cells: recalculateCells(nextRawCells),
+    cells: recalculateAffectedCells(nextRawCells, [normalizedRef]),
   };
 }
 
