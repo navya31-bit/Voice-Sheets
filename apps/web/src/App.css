@@ -62,6 +62,13 @@
   gap: 8px;
 }
 
+.history-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.toolbar-btn,
 .export-csv-btn {
   height: 30px;
   padding: 0 12px;
@@ -73,14 +80,21 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.15s, border-color 0.15s;
+  transition: background-color 0.15s, border-color 0.15s, opacity 0.15s;
 }
 
+.toolbar-btn:hover:not(:disabled),
 .export-csv-btn:hover {
   background: var(--bg-header);
   border-color: #94a3b8;
 }
 
+.toolbar-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.toolbar-btn:focus-visible,
 .export-csv-btn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -279,6 +293,134 @@
   font-size: 13px;
   color: var(--text-primary);
   background: var(--bg-surface);
+}
+
+/* Sheet Tabs Bar */
+.sheet-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border-top: 1px solid var(--border-strong);
+  background: var(--bg-header);
+  flex-shrink: 0;
+  overflow-x: auto;
+}
+
+.sheet-tabs-list {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 100%;
+  padding-top: 4px;
+}
+
+.sheet-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  border: 1px solid var(--border-grid);
+  border-bottom: none;
+  border-top-left-radius: 6px;
+  border-top-right-radius: 6px;
+  background: var(--bg-app);
+  color: var(--text-muted);
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.sheet-tab:hover:not(.is-active) {
+  background: #e2e8f0;
+  color: var(--text-primary);
+}
+
+.sheet-tab.is-active {
+  background: var(--bg-surface);
+  color: var(--accent-hover);
+  border-color: var(--border-strong);
+  font-weight: 600;
+}
+
+.sheet-tab-btn {
+  height: 100%;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sheet-tab-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.sheet-tab-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sheet-tab-delete:hover {
+  background: rgba(220, 38, 38, 0.12);
+  color: var(--text-error);
+}
+
+.sheet-tab-rename-input {
+  width: 96px;
+  height: 22px;
+  margin: 0 6px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  outline: none;
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+
+.sheet-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sheet-add-btn:hover {
+  background: var(--bg-surface);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sheet-add-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* Bottom Status Bar */

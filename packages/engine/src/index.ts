@@ -8,6 +8,13 @@ export {
   recalculateCells,
 } from "./formula.js";
 export { formatCellValue, sheetToCsv } from "./csv.js";
+export {
+  addSheet,
+  renameSheet,
+  deleteSheet,
+  setActiveSheet,
+} from "./sheets.js";
+export { WorkbookHistory } from "./history.js";
 
 import { parseCellRef, recalculateCells, toCellRef } from "./formula.js";
 import type { CellData, SheetData, WorkbookState } from "./types.js";
@@ -52,6 +59,12 @@ export function setSheetCellRaw(
   raw: string,
 ): SheetData {
   const normalizedRef = normalizeCellRef(ref);
+  const existing = sheet.cells[normalizedRef];
+
+  if (raw === "" ? existing === undefined : existing?.raw === raw) {
+    return sheet;
+  }
+
   const nextRawCells: Record<string, CellData> = { ...sheet.cells };
 
   if (raw === "") {
@@ -73,6 +86,10 @@ export function setCellRaw(
 ): WorkbookState {
   const activeSheet = getActiveSheet(workbook);
   const updatedSheet = setSheetCellRaw(activeSheet, ref, raw);
+
+  if (updatedSheet === activeSheet) {
+    return workbook;
+  }
 
   return {
     ...workbook,

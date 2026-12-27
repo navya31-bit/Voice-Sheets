@@ -1,16 +1,22 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  addSheet,
   createInitialWorkbook,
+  deleteSheet,
   formatCellValue,
   getActiveSheet,
   getCell,
+  renameSheet,
+  setActiveSheet,
   setCellRaw,
   sheetToCsv,
   toCellRef,
+  WorkbookHistory,
   type CellCoord,
   type WorkbookState,
 } from '@voice-sheets/engine'
 import { FormulaBar } from './components/FormulaBar'
+import { SheetTabBar } from './components/SheetTabBar'
 import { SpreadsheetGrid } from './components/SpreadsheetGrid'
 import './App.css'
 
@@ -23,9 +29,17 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false
+  }
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable
+}
+
 function App() {
-  const [workbook, setWorkbook] = useState<WorkbookState>(() =>
-    createInitialWorkbook(),
+  const [history, setHistory] = useState<WorkbookHistory>(() =>
+    WorkbookHistory.create(createInitialWorkbook(), 100),
   )
   const [selectedCoord, setSelectedCoord] = useState<CellCoord>({
     row: 0,
@@ -34,7 +48,7 @@ function App() {
   const [inlineEdit, setInlineEdit] = useState<EditDraft | null>(null)
   const [formulaEdit, setFormulaEdit] = useState<EditDraft | null>(null)
 
-  const workbookRef = useRef<WorkbookState>(workbook)
+  const historyRef = useRef<WorkbookHistory>(history)
   const selectedCoordRef = useRef<CellCoord>(selectedCoord)
   const inlineEditRef = useRef<EditDraft | null>(null)
   const formulaEditRef = useRef<EditDraft | null>(null)
@@ -42,6 +56,7 @@ function App() {
   const gridRef = useRef<HTMLDivElement>(null)
   const formulaInputRef = useRef<HTMLInputElement>(null)
 
+  const workbook = history.present
   const activeSheet = getActiveSheet(workbook)
   const selectedRef = toCellRef(selectedCoord.row, selectedCoord.col)
   const selectedCell = getCell(activeSheet, selectedRef)
@@ -50,12 +65,46 @@ function App() {
     gridRef.current?.focus({ preventScroll: true })
   }, [])
 
-  const applyWorkbookUpdate = useCallback(
+  const updateSelectedCoord = useCallback((nextCoord: CellCoord) => {
+    selectedCoordRef.current = nextCoord
+    setSelectedCoord(nextCoord)
+  }, [])
+
+  const clampSelectionToWorkbook = useCallback(
+    (wb: WorkbookState) => {
+      const sheet = getActiveSheet(wb)
+      const current = selectedCoordRef.current
+      const clampedRow = clamp(current.row, 0, sheet.rowCount - 1)
+      const clampedCol = clamp(current.col, 0, sheet.colCount - 1)
+      if (clampedRow !== current.row || clampedCol !== current.col) {
+        updateSelectedCoord({ row: clampedRow, col: clampedCol })
+      }
+    },
+    [updateSelectedCoord],
+  )
+
+  const commitWorkbookUpdate = useCallback(
     (updater: (prev: WorkbookState) => WorkbookState) => {
-      const next = updater(workbookRef.current)
-      workbookRef.current = next
-      setWorkbook(next)
-      return next
+      const nextWorkbook = updater(historyRef.current.present)
+      const nextHistory = historyRef.current.commit(nextWorkbook)
+      if (nextHistory !== historyRef.current) {
+        historyRef.current = nextHistory
+        setHistory(nextHistory)
+      }
+      return nextHistory.present
+    },
+    [],
+  )
+
+  const replaceActiveWorkbook = useCallback(
+    (updater: (prev: WorkbookState) => WorkbookState) => {
+      const nextWorkbook = updater(historyRef.current.present)
+      const nextHistory = historyRef.current.replacePresent(nextWorkbook)
+      if (nextHistory !== historyRef.current) {
+        historyRef.current = nextHistory
+        setHistory(nextHistory)
+      }
+      return nextHistory.present
     },
     [],
   )
@@ -63,9 +112,9 @@ function App() {
   const commitDraft = useCallback(
     (draft: EditDraft) => {
       const ref = toCellRef(draft.coord.row, draft.coord.col)
-      applyWorkbookUpdate((prev) => setCellRaw(prev, ref, draft.value))
+      commitWorkbookUpdate((prev) => setCellRaw(prev, ref, draft.value))
     },
-    [applyWorkbookUpdate],
+    [commitWorkbookUpdate],
   )
 
   const flushActiveEdits = useCallback(() => {
@@ -81,14 +130,63 @@ function App() {
     }
   }, [commitDraft])
 
-  const updateSelectedCoord = useCallback((nextCoord: CellCoord) => {
-    selectedCoordRef.current = nextCoord
-    setSelectedCoord(nextCoord)
-  }, [])
+  const handleUndo = useCallback(() => {
+    const nextHistory = historyRef.current.undo()
+    if (nextHistory !== historyRef.current) {
+      historyRef.current = nextHistory
+      setHistory(nextHistory)
+      clampSelectionToWorkbook(nextHistory.present)
+    }
+    focusGrid()
+  }, [clampSelectionToWorkbook, focusGrid])
+
+  const handleRedo = useCallback(() => {
+    const nextHistory = historyRef.current.redo()
+    if (nextHistory !== historyRef.current) {
+      historyRef.current = nextHistory
+      setHistory(nextHistory)
+      clampSelectionToWorkbook(nextHistory.present)
+    }
+    focusGrid()
+  }, [clampSelectionToWorkbook, focusGrid])
+
+  useEffect(() => {
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (
+        inlineEditRef.current !== null ||
+        formulaEditRef.current !== null ||
+        isEditableTarget(e.target)
+      ) {
+        return
+      }
+
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) {
+        return
+      }
+
+      const key = e.key.toLowerCase()
+      if (key === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) {
+          handleRedo()
+        } else {
+          handleUndo()
+        }
+      } else if (key === 'y' && !e.shiftKey) {
+        e.preventDefault()
+        handleRedo()
+      }
+    }
+
+    window.addEventListener('keydown', handleWindowKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleWindowKeyDown)
+    }
+  }, [handleRedo, handleUndo])
 
   const moveSelection = useCallback(
     (deltaRow: number, deltaCol: number, wrap = false) => {
-      const sheet = getActiveSheet(workbookRef.current)
+      const sheet = getActiveSheet(historyRef.current.present)
       const current = selectedCoordRef.current
       let nextRow = current.row + deltaRow
       let nextCol = current.col + deltaCol
@@ -130,7 +228,7 @@ function App() {
 
   const handleJumpSelection = useCallback(
     (row: number, col: number) => {
-      const sheet = getActiveSheet(workbookRef.current)
+      const sheet = getActiveSheet(historyRef.current.present)
       updateSelectedCoord({
         row: clamp(row, 0, sheet.rowCount - 1),
         col: clamp(col, 0, sheet.colCount - 1),
@@ -154,7 +252,7 @@ function App() {
         commitDraft(inlineEditRef.current)
       }
 
-      const sheet = getActiveSheet(workbookRef.current)
+      const sheet = getActiveSheet(historyRef.current.present)
       const ref = toCellRef(row, col)
       const existingRaw = getCell(sheet, ref)?.raw ?? ''
       const nextDraft: EditDraft = {
@@ -213,8 +311,8 @@ function App() {
   const handleClearSelected = useCallback(() => {
     const coord = selectedCoordRef.current
     const ref = toCellRef(coord.row, coord.col)
-    applyWorkbookUpdate((prev) => setCellRaw(prev, ref, ''))
-  }, [applyWorkbookUpdate])
+    commitWorkbookUpdate((prev) => setCellRaw(prev, ref, ''))
+  }, [commitWorkbookUpdate])
 
   const handleFormulaFocus = useCallback(() => {
     if (inlineEditRef.current) {
@@ -223,7 +321,7 @@ function App() {
       setInlineEdit(null)
     }
     const coord = selectedCoordRef.current
-    const sheet = getActiveSheet(workbookRef.current)
+    const sheet = getActiveSheet(historyRef.current.present)
     const raw = getCell(sheet, toCellRef(coord.row, coord.col))?.raw ?? ''
     const draft: EditDraft = { coord, value: raw }
     formulaEditRef.current = draft
@@ -266,38 +364,74 @@ function App() {
     }
   }, [commitDraft])
 
-  const handleExportCsv = useCallback(() => {
-    let latestWorkbook = workbookRef.current
-    if (inlineEditRef.current) {
-      const draft = inlineEditRef.current
-      inlineEditRef.current = null
-      setInlineEdit(null)
-      latestWorkbook = applyWorkbookUpdate((prev) =>
-        setCellRaw(prev, toCellRef(draft.coord.row, draft.coord.col), draft.value),
+  const handleSelectSheet = useCallback(
+    (sheetId: string) => {
+      flushActiveEdits()
+      const nextWb = replaceActiveWorkbook((prev) =>
+        setActiveSheet(prev, sheetId),
       )
-    }
-    if (formulaEditRef.current) {
-      const draft = formulaEditRef.current
-      formulaEditRef.current = null
-      setFormulaEdit(null)
-      latestWorkbook = applyWorkbookUpdate((prev) =>
-        setCellRaw(prev, toCellRef(draft.coord.row, draft.coord.col), draft.value),
-      )
-    }
+      clampSelectionToWorkbook(nextWb)
+      focusGrid()
+    },
+    [
+      clampSelectionToWorkbook,
+      flushActiveEdits,
+      focusGrid,
+      replaceActiveWorkbook,
+    ],
+  )
 
-    const sheet = getActiveSheet(latestWorkbook)
+  const handleAddSheet = useCallback(() => {
+    flushActiveEdits()
+    const nextWb = commitWorkbookUpdate((prev) => addSheet(prev))
+    clampSelectionToWorkbook(nextWb)
+    focusGrid()
+  }, [
+    clampSelectionToWorkbook,
+    commitWorkbookUpdate,
+    flushActiveEdits,
+    focusGrid,
+  ])
+
+  const handleRenameSheet = useCallback(
+    (sheetId: string, name: string) => {
+      commitWorkbookUpdate((prev) => renameSheet(prev, sheetId, name))
+      focusGrid()
+    },
+    [commitWorkbookUpdate, focusGrid],
+  )
+
+  const handleDeleteSheet = useCallback(
+    (sheetId: string) => {
+      flushActiveEdits()
+      const nextWb = commitWorkbookUpdate((prev) => deleteSheet(prev, sheetId))
+      clampSelectionToWorkbook(nextWb)
+      focusGrid()
+    },
+    [
+      clampSelectionToWorkbook,
+      commitWorkbookUpdate,
+      flushActiveEdits,
+      focusGrid,
+    ],
+  )
+
+  const handleExportCsv = useCallback(() => {
+    flushActiveEdits()
+    const sheet = getActiveSheet(historyRef.current.present)
     const csvContent = sheetToCsv(sheet)
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
-    const baseName = sheet.name.trim().toLowerCase().replace(/\s+/g, '-') || 'sheet'
+    const baseName =
+      sheet.name.trim().toLowerCase().replace(/\s+/g, '-') || 'sheet'
     link.href = url
     link.download = `${baseName}.csv`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
     URL.revokeObjectURL(url)
-  }, [applyWorkbookUpdate])
+  }, [flushActiveEdits])
 
   const formulaBarValue =
     inlineEdit !== null &&
@@ -327,6 +461,28 @@ function App() {
           </div>
         </div>
         <div className="toolbar-actions">
+          <div className="history-controls" role="group" aria-label="Undo and redo">
+            <button
+              type="button"
+              className="toolbar-btn"
+              onClick={handleUndo}
+              disabled={!history.canUndo}
+              title="Undo (Ctrl+Z / Cmd+Z)"
+              aria-label="Undo"
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              className="toolbar-btn"
+              onClick={handleRedo}
+              disabled={!history.canRedo}
+              title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
+              aria-label="Redo"
+            >
+              Redo
+            </button>
+          </div>
           <button
             type="button"
             className="export-csv-btn"
@@ -363,6 +519,16 @@ function App() {
         onMoveSelection={moveSelection}
         onJumpSelection={handleJumpSelection}
         onClearSelected={handleClearSelected}
+      />
+
+      <SheetTabBar
+        sheets={workbook.sheets}
+        activeSheetId={activeSheet.id}
+        onSelectSheet={handleSelectSheet}
+        onAddSheet={handleAddSheet}
+        onRenameSheet={handleRenameSheet}
+        onDeleteSheet={handleDeleteSheet}
+        onFocusGrid={focusGrid}
       />
 
       <footer className="status-bar">
