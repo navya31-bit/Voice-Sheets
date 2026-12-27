@@ -1,3 +1,4 @@
+import { recalculateWorkbook } from "./dag.js";
 import type { SheetData, WorkbookState } from "./types.js";
 
 function nextSheetId(sheets: readonly SheetData[]): string {
@@ -33,10 +34,10 @@ export function addSheet(
     colCount: 26,
   };
 
-  return {
+  return recalculateWorkbook({
     activeSheetId: newSheet.id,
     sheets: [...workbook.sheets, newSheet],
-  };
+  });
 }
 
 export function renameSheet(
@@ -54,12 +55,12 @@ export function renameSheet(
     return workbook;
   }
 
-  return {
+  return recalculateWorkbook({
     ...workbook,
     sheets: workbook.sheets.map((sheet) =>
       sheet.id === sheetId ? { ...sheet, name: trimmed } : sheet,
     ),
-  };
+  });
 }
 
 export function deleteSheet(
@@ -81,10 +82,10 @@ export function deleteSheet(
       ? nextSheets[Math.min(targetIndex, nextSheets.length - 1)].id
       : workbook.activeSheetId;
 
-  return {
+  return recalculateWorkbook({
     activeSheetId: nextActiveSheetId,
     sheets: nextSheets,
-  };
+  });
 }
 
 export function setActiveSheet(
