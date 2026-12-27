@@ -14,10 +14,13 @@ export {
   FormulaError,
   type ArithmeticOp,
   type ComparisonOp,
+  type CellRefResolver,
   type Token,
   type FormulaNode,
 } from "./formula.js";
 export {
+  extractAstRefTargets,
+  extractFormulaRefTargets,
   extractAstDependencies,
   extractFormulaDependencies,
   buildDependencyGraph,
@@ -25,6 +28,13 @@ export {
   computeEvaluationPlan,
   recalculateAffectedCells,
   recalculateCells,
+  makeWorkbookCellKey,
+  parseWorkbookCellKey,
+  findSheetByName,
+  buildWorkbookDependencyGraph,
+  recalculateWorkbookAffected,
+  recalculateWorkbook,
+  type CellRefTarget,
   type DependencyGraph,
   type EvaluationPlan,
   type SheetBounds,
@@ -38,7 +48,11 @@ export {
 } from "./sheets.js";
 export { WorkbookHistory } from "./history.js";
 
-import { recalculateAffectedCells } from "./dag.js";
+import {
+  makeWorkbookCellKey,
+  recalculateAffectedCells,
+  recalculateWorkbookAffected,
+} from "./dag.js";
 import { parseCellRef, toCellRef } from "./formula.js";
 import type { CellData, SheetData, WorkbookState } from "./types.js";
 
@@ -98,10 +112,12 @@ export function setSheetCellRaw(
 
   return {
     ...sheet,
-    cells: recalculateAffectedCells(nextRawCells, [normalizedRef], {
-      rowCount: sheet.rowCount,
-      colCount: sheet.colCount,
-    }),
+    cells: recalculateAffectedCells(
+      nextRawCells,
+      [normalizedRef],
+      { rowCount: sheet.rowCount, colCount: sheet.colCount },
+      sheet.name,
+    ),
   };
 }
 
@@ -109,18 +125,39 @@ export function setCellRaw(
   workbook: WorkbookState,
   ref: string,
   raw: string,
+  sheetId?: string,
 ): WorkbookState {
-  const activeSheet = getActiveSheet(workbook);
-  const updatedSheet = setSheetCellRaw(activeSheet, ref, raw);
+  const targetSheet =
+    sheetId !== undefined
+      ? workbook.sheets.find((s) => s.id === sheetId)
+      : getActiveSheet(workbook);
 
-  if (updatedSheet === activeSheet) {
+  if (!targetSheet) {
     return workbook;
   }
 
-  return {
+  const normalizedRef = normalizeCellRef(ref);
+  const existing = targetSheet.cells[normalizedRef];
+
+  if (raw === "" ? existing === undefined : existing?.raw === raw) {
+    return workbook;
+  }
+
+  const nextRawCells: Record<string, CellData> = { ...targetSheet.cells };
+  if (raw === "") {
+    delete nextRawCells[normalizedRef];
+  } else {
+    nextRawCells[normalizedRef] = { raw, value: null };
+  }
+
+  const stagedWorkbook: WorkbookState = {
     ...workbook,
     sheets: workbook.sheets.map((sheet) =>
-      sheet.id === updatedSheet.id ? updatedSheet : sheet,
+      sheet.id === targetSheet.id ? { ...sheet, cells: nextRawCells } : sheet,
     ),
   };
+
+  return recalculateWorkbookAffected(stagedWorkbook, [
+    makeWorkbookCellKey(targetSheet.id, normalizedRef),
+  ]);
 }

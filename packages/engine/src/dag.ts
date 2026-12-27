@@ -6,11 +6,21 @@ import {
   parseFormula,
   type FormulaNode,
 } from "./formula.js";
-import type { CellData, CellPrimitive } from "./types.js";
+import type {
+  CellData,
+  CellPrimitive,
+  SheetData,
+  WorkbookState,
+} from "./types.js";
 
 export interface SheetBounds {
   rowCount: number;
   colCount: number;
+}
+
+export interface CellRefTarget {
+  ref: string;
+  sheet?: string;
 }
 
 export interface DependencyGraph {
@@ -23,15 +33,20 @@ export interface EvaluationPlan {
   cyclicRefs: Set<string>;
 }
 
-function collectAstDependencies(
+function formatTargetKey(target: CellRefTarget): string {
+  return target.sheet ? `${target.sheet}!${target.ref}` : target.ref;
+}
+
+function collectAstTargetRefs(
   node: FormulaNode,
   seen: Set<string>,
-  ordered: string[],
+  ordered: CellRefTarget[],
 ): void {
-  const addRef = (ref: string) => {
-    if (!seen.has(ref)) {
-      seen.add(ref);
-      ordered.push(ref);
+  const addTarget = (ref: string, sheet?: string) => {
+    const key = sheet ? `${sheet.toLowerCase()}!${ref}` : ref;
+    if (!seen.has(key)) {
+      seen.add(key);
+      ordered.push(sheet ? { ref, sheet } : { ref });
     }
   };
 
@@ -42,45 +57,53 @@ function collectAstDependencies(
     case "error":
       return;
     case "cell":
-      addRef(node.ref);
+      addTarget(node.ref, node.sheet);
       return;
     case "range":
       for (const ref of expandRange(node.start, node.end)) {
-        addRef(ref);
+        addTarget(ref, node.sheet);
       }
       return;
     case "unary":
-      collectAstDependencies(node.operand, seen, ordered);
+      collectAstTargetRefs(node.operand, seen, ordered);
       return;
     case "binary":
-      collectAstDependencies(node.left, seen, ordered);
-      collectAstDependencies(node.right, seen, ordered);
+      collectAstTargetRefs(node.left, seen, ordered);
+      collectAstTargetRefs(node.right, seen, ordered);
       return;
     case "call":
       for (const arg of node.args) {
-        collectAstDependencies(arg, seen, ordered);
+        collectAstTargetRefs(arg, seen, ordered);
       }
       return;
   }
 }
 
-export function extractAstDependencies(node: FormulaNode): string[] {
+export function extractAstRefTargets(node: FormulaNode): CellRefTarget[] {
   const seen = new Set<string>();
-  const ordered: string[] = [];
-  collectAstDependencies(node, seen, ordered);
+  const ordered: CellRefTarget[] = [];
+  collectAstTargetRefs(node, seen, ordered);
   return ordered;
 }
 
-export function extractFormulaDependencies(raw: string): string[] {
+export function extractFormulaRefTargets(raw: string): CellRefTarget[] {
   if (!raw.startsWith("=")) {
     return [];
   }
   try {
     const ast = parseFormula(raw.slice(1));
-    return extractAstDependencies(ast);
+    return extractAstRefTargets(ast);
   } catch {
     return [];
   }
+}
+
+export function extractAstDependencies(node: FormulaNode): string[] {
+  return extractAstRefTargets(node).map(formatTargetKey);
+}
+
+export function extractFormulaDependencies(raw: string): string[] {
+  return extractFormulaRefTargets(raw).map(formatTargetKey);
 }
 
 export function buildDependencyGraph(
@@ -227,6 +250,7 @@ function evaluatePlanIntoCells(
   sourceCells: Record<string, CellData>,
   plan: EvaluationPlan,
   bounds?: SheetBounds,
+  localSheetName?: string,
 ): Record<string, CellData> {
   const nextCells: Record<string, CellData> = { ...sourceCells };
 
@@ -241,7 +265,14 @@ function evaluatePlanIntoCells(
     }
   }
 
-  const resolveRef = (depRef: string): CellPrimitive => {
+  const resolveRef = (depRef: string, sheetName?: string): CellPrimitive => {
+    if (
+      sheetName !== undefined &&
+      (localSheetName === undefined ||
+        sheetName.toLowerCase() !== localSheetName.toLowerCase())
+    ) {
+      throw new FormulaError("#REF!");
+    }
     if (bounds && !isWithinBounds(depRef, bounds)) {
       throw new FormulaError("#REF!");
     }
@@ -270,6 +301,7 @@ export function recalculateAffectedCells(
   rawCells: Record<string, CellData>,
   changedRefs: readonly string[],
   bounds?: SheetBounds,
+  localSheetName?: string,
 ): Record<string, CellData> {
   const graph = buildDependencyGraph(rawCells);
   const affected = getAffectedCells(graph, changedRefs);
@@ -286,14 +318,238 @@ export function recalculateAffectedCells(
   }
 
   const plan = computeEvaluationPlan(graph, existingAffected);
-  return evaluatePlanIntoCells(rawCells, plan, bounds);
+  return evaluatePlanIntoCells(rawCells, plan, bounds, localSheetName);
 }
 
 export function recalculateCells(
   rawCells: Record<string, CellData>,
   bounds?: SheetBounds,
+  localSheetName?: string,
 ): Record<string, CellData> {
   const graph = buildDependencyGraph(rawCells);
   const plan = computeEvaluationPlan(graph, Object.keys(rawCells));
-  return evaluatePlanIntoCells(rawCells, plan, bounds);
+  return evaluatePlanIntoCells(rawCells, plan, bounds, localSheetName);
+}
+
+export function makeWorkbookCellKey(sheetId: string, cellRef: string): string {
+  return `${sheetId}!${cellRef}`;
+}
+
+export function parseWorkbookCellKey(
+  key: string,
+): { sheetId: string; cellRef: string } | null {
+  const sep = key.indexOf("!");
+  if (sep <= 0 || sep === key.length - 1) {
+    return null;
+  }
+  return {
+    sheetId: key.slice(0, sep),
+    cellRef: key.slice(sep + 1),
+  };
+}
+
+export function findSheetByName(
+  workbook: WorkbookState,
+  sheetName: string,
+): SheetData | undefined {
+  const exact = workbook.sheets.find((s) => s.name === sheetName);
+  if (exact) {
+    return exact;
+  }
+  const lower = sheetName.toLowerCase();
+  return workbook.sheets.find((s) => s.name.toLowerCase() === lower);
+}
+
+export function buildWorkbookDependencyGraph(
+  workbook: WorkbookState,
+): DependencyGraph {
+  const dependencies = new Map<string, string[]>();
+  const dependents = new Map<string, Set<string>>();
+
+  for (const sheet of workbook.sheets) {
+    for (const [cellRef, cell] of Object.entries(sheet.cells)) {
+      const nodeKey = makeWorkbookCellKey(sheet.id, cellRef);
+      const targets = extractFormulaRefTargets(cell.raw);
+      const depKeys: string[] = [];
+      const seen = new Set<string>();
+
+      for (const target of targets) {
+        const targetSheet =
+          target.sheet !== undefined
+            ? findSheetByName(workbook, target.sheet)
+            : sheet;
+        if (!targetSheet) {
+          continue;
+        }
+        const depKey = makeWorkbookCellKey(targetSheet.id, target.ref);
+        if (!seen.has(depKey)) {
+          seen.add(depKey);
+          depKeys.push(depKey);
+
+          let depSet = dependents.get(depKey);
+          if (!depSet) {
+            depSet = new Set<string>();
+            dependents.set(depKey, depSet);
+          }
+          depSet.add(nodeKey);
+        }
+      }
+
+      dependencies.set(nodeKey, depKeys);
+    }
+  }
+
+  return { dependencies, dependents };
+}
+
+function cellDataEquals(
+  a: CellData | undefined,
+  b: CellData | undefined,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  return a.raw === b.raw && a.value === b.value && a.error === b.error;
+}
+
+function evaluateWorkbookPlan(
+  workbook: WorkbookState,
+  plan: EvaluationPlan,
+): WorkbookState {
+  const sheetById = new Map<string, SheetData>();
+  const nextCellsBySheetId = new Map<string, Record<string, CellData>>();
+  const changedSheets = new Set<string>();
+
+  for (const sheet of workbook.sheets) {
+    sheetById.set(sheet.id, sheet);
+    nextCellsBySheetId.set(sheet.id, { ...sheet.cells });
+  }
+
+  for (const cyclicKey of plan.cyclicRefs) {
+    const parsed = parseWorkbookCellKey(cyclicKey);
+    if (!parsed) {
+      continue;
+    }
+    const sheetCells = nextCellsBySheetId.get(parsed.sheetId);
+    const source = sheetCells?.[parsed.cellRef];
+    if (sheetCells && source) {
+      const nextCell: CellData = {
+        raw: source.raw,
+        value: null,
+        error: "#CYCLE!",
+      };
+      if (!cellDataEquals(source, nextCell)) {
+        sheetCells[parsed.cellRef] = nextCell;
+        changedSheets.add(parsed.sheetId);
+      }
+    }
+  }
+
+  const createResolver =
+    (currentSheet: SheetData) =>
+    (depRef: string, sheetName?: string): CellPrimitive => {
+      const targetSheet =
+        sheetName !== undefined
+          ? findSheetByName(workbook, sheetName)
+          : currentSheet;
+      if (!targetSheet) {
+        throw new FormulaError("#REF!");
+      }
+      if (!isWithinBounds(depRef, targetSheet)) {
+        throw new FormulaError("#REF!");
+      }
+      const targetCells = nextCellsBySheetId.get(targetSheet.id);
+      const dep = targetCells?.[depRef];
+      if (!dep) {
+        return null;
+      }
+      if (dep.error) {
+        throw new FormulaError(dep.error);
+      }
+      return dep.value;
+    };
+
+  for (const nodeKey of plan.order) {
+    const parsed = parseWorkbookCellKey(nodeKey);
+    if (!parsed) {
+      continue;
+    }
+    const currentSheet = sheetById.get(parsed.sheetId);
+    const sheetCells = nextCellsBySheetId.get(parsed.sheetId);
+    const source = sheetCells?.[parsed.cellRef];
+    if (!currentSheet || !sheetCells || !source) {
+      continue;
+    }
+    const evaluated = evaluateCellData(
+      source.raw,
+      createResolver(currentSheet),
+    );
+    if (!cellDataEquals(source, evaluated)) {
+      sheetCells[parsed.cellRef] = evaluated;
+      changedSheets.add(parsed.sheetId);
+    }
+  }
+
+  if (changedSheets.size === 0) {
+    return workbook;
+  }
+
+  return {
+    ...workbook,
+    sheets: workbook.sheets.map((sheet) =>
+      changedSheets.has(sheet.id)
+        ? { ...sheet, cells: nextCellsBySheetId.get(sheet.id) ?? sheet.cells }
+        : sheet,
+    ),
+  };
+}
+
+export function recalculateWorkbookAffected(
+  workbook: WorkbookState,
+  changedKeys: readonly string[],
+): WorkbookState {
+  const graph = buildWorkbookDependencyGraph(workbook);
+  const affected = getAffectedCells(graph, changedKeys);
+
+  const existingKeys = new Set<string>();
+  for (const sheet of workbook.sheets) {
+    for (const cellRef of Object.keys(sheet.cells)) {
+      existingKeys.add(makeWorkbookCellKey(sheet.id, cellRef));
+    }
+  }
+
+  const targetKeys: string[] = [];
+  for (const key of affected) {
+    if (existingKeys.has(key)) {
+      targetKeys.push(key);
+    }
+  }
+
+  if (targetKeys.length === 0) {
+    return workbook;
+  }
+
+  const plan = computeEvaluationPlan(graph, targetKeys);
+  return evaluateWorkbookPlan(workbook, plan);
+}
+
+export function recalculateWorkbook(workbook: WorkbookState): WorkbookState {
+  const graph = buildWorkbookDependencyGraph(workbook);
+  const allKeys: string[] = [];
+
+  for (const sheet of workbook.sheets) {
+    for (const cellRef of Object.keys(sheet.cells)) {
+      allKeys.push(makeWorkbookCellKey(sheet.id, cellRef));
+    }
+  }
+
+  if (allKeys.length === 0) {
+    return workbook;
+  }
+
+  const plan = computeEvaluationPlan(graph, allKeys);
+  return evaluateWorkbookPlan(workbook, plan);
 }
