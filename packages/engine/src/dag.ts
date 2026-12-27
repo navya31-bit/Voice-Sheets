@@ -2,10 +2,16 @@ import {
   evaluateCellData,
   expandRange,
   FormulaError,
+  parseCellRef,
   parseFormula,
   type FormulaNode,
 } from "./formula.js";
 import type { CellData, CellPrimitive } from "./types.js";
+
+export interface SheetBounds {
+  rowCount: number;
+  colCount: number;
+}
 
 export interface DependencyGraph {
   dependencies: Map<string, string[]>;
@@ -33,6 +39,7 @@ function collectAstDependencies(
     case "number":
     case "string":
     case "boolean":
+    case "error":
       return;
     case "cell":
       addRef(node.ref);
@@ -203,9 +210,23 @@ export function computeEvaluationPlan(
   return { order, cyclicRefs };
 }
 
+function isWithinBounds(ref: string, bounds: SheetBounds): boolean {
+  const coord = parseCellRef(ref);
+  if (!coord) {
+    return false;
+  }
+  return (
+    coord.row >= 0 &&
+    coord.row < bounds.rowCount &&
+    coord.col >= 0 &&
+    coord.col < bounds.colCount
+  );
+}
+
 function evaluatePlanIntoCells(
   sourceCells: Record<string, CellData>,
   plan: EvaluationPlan,
+  bounds?: SheetBounds,
 ): Record<string, CellData> {
   const nextCells: Record<string, CellData> = { ...sourceCells };
 
@@ -221,6 +242,9 @@ function evaluatePlanIntoCells(
   }
 
   const resolveRef = (depRef: string): CellPrimitive => {
+    if (bounds && !isWithinBounds(depRef, bounds)) {
+      throw new FormulaError("#REF!");
+    }
     const dep = nextCells[depRef];
     if (!dep) {
       return null;
@@ -245,6 +269,7 @@ function evaluatePlanIntoCells(
 export function recalculateAffectedCells(
   rawCells: Record<string, CellData>,
   changedRefs: readonly string[],
+  bounds?: SheetBounds,
 ): Record<string, CellData> {
   const graph = buildDependencyGraph(rawCells);
   const affected = getAffectedCells(graph, changedRefs);
@@ -261,13 +286,14 @@ export function recalculateAffectedCells(
   }
 
   const plan = computeEvaluationPlan(graph, existingAffected);
-  return evaluatePlanIntoCells(rawCells, plan);
+  return evaluatePlanIntoCells(rawCells, plan, bounds);
 }
 
 export function recalculateCells(
   rawCells: Record<string, CellData>,
+  bounds?: SheetBounds,
 ): Record<string, CellData> {
   const graph = buildDependencyGraph(rawCells);
   const plan = computeEvaluationPlan(graph, Object.keys(rawCells));
-  return evaluatePlanIntoCells(rawCells, plan);
+  return evaluatePlanIntoCells(rawCells, plan, bounds);
 }

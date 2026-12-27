@@ -12,6 +12,8 @@ export {
   evaluateCellData,
   parseLiteralValue,
   FormulaError,
+  type ArithmeticOp,
+  type ComparisonOp,
   type Token,
   type FormulaNode,
 } from "./formula.js";
@@ -25,6 +27,7 @@ export {
   recalculateCells,
   type DependencyGraph,
   type EvaluationPlan,
+  type SheetBounds,
 } from "./dag.js";
 export { formatCellValue, sheetToCsv } from "./csv.js";
 export {
@@ -95,7 +98,10 @@ export function setSheetCellRaw(
 
   return {
     ...sheet,
-    cells: recalculateAffectedCells(nextRawCells, [normalizedRef]),
+    cells: recalculateAffectedCells(nextRawCells, [normalizedRef], {
+      rowCount: sheet.rowCount,
+      colCount: sheet.colCount,
+    }),
   };
 }
 

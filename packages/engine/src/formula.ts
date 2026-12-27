@@ -40,11 +40,16 @@ export function parseCellRef(ref: string): { row: number; col: number } | null {
   return { row, col };
 }
 
+export type ComparisonOp = "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=";
+export type ArithmeticOp = "+" | "-" | "*" | "/";
+
 export type Token =
   | { type: "number"; value: number; pos: number }
   | { type: "string"; value: string; pos: number }
+  | { type: "error"; value: string; pos: number }
   | { type: "ident"; value: string; pos: number }
-  | { type: "op"; value: "+" | "-" | "*" | "/"; pos: number }
+  | { type: "op"; value: ArithmeticOp; pos: number }
+  | { type: "cmp"; value: ComparisonOp; pos: number }
   | { type: "lparen"; pos: number }
   | { type: "rparen"; pos: number }
   | { type: "comma"; pos: number }
@@ -54,10 +59,16 @@ export type FormulaNode =
   | { type: "number"; value: number }
   | { type: "string"; value: string }
   | { type: "boolean"; value: boolean }
+  | { type: "error"; message: string }
   | { type: "cell"; ref: string }
   | { type: "range"; start: string; end: string }
   | { type: "unary"; op: "+" | "-"; operand: FormulaNode }
-  | { type: "binary"; op: "+" | "-" | "*" | "/"; left: FormulaNode; right: FormulaNode }
+  | {
+      type: "binary";
+      op: ArithmeticOp | ComparisonOp;
+      left: FormulaNode;
+      right: FormulaNode;
+    }
   | { type: "call"; name: string; args: FormulaNode[] };
 
 export class FormulaError extends Error {
@@ -66,6 +77,8 @@ export class FormulaError extends Error {
     this.name = "FormulaError";
   }
 }
+
+const ERROR_LITERAL_RE = /^(#DIV\/0!|#VALUE!|#REF!|#NAME\?|#CYCLE!|#ERR!)/i;
 
 export function tokenize(expr: string): Token[] {
   const tokens: Token[] = [];
@@ -81,6 +94,44 @@ export function tokenize(expr: string): Token[] {
 
     if (ch === "+" || ch === "-" || ch === "*" || ch === "/") {
       tokens.push({ type: "op", value: ch, pos: i });
+      i += 1;
+      continue;
+    }
+
+    if (ch === "<") {
+      const next = expr[i + 1];
+      if (next === ">") {
+        tokens.push({ type: "cmp", value: "<>", pos: i });
+        i += 2;
+      } else if (next === "=") {
+        tokens.push({ type: "cmp", value: "<=", pos: i });
+        i += 2;
+      } else {
+        tokens.push({ type: "cmp", value: "<", pos: i });
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === ">") {
+      if (expr[i + 1] === "=") {
+        tokens.push({ type: "cmp", value: ">=", pos: i });
+        i += 2;
+      } else {
+        tokens.push({ type: "cmp", value: ">", pos: i });
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "!" && expr[i + 1] === "=") {
+      tokens.push({ type: "cmp", value: "!=", pos: i });
+      i += 2;
+      continue;
+    }
+
+    if (ch === "=") {
+      tokens.push({ type: "cmp", value: "=", pos: i });
       i += 1;
       continue;
     }
@@ -106,6 +157,20 @@ export function tokenize(expr: string): Token[] {
     if (ch === ":") {
       tokens.push({ type: "colon", pos: i });
       i += 1;
+      continue;
+    }
+
+    if (ch === "#") {
+      const errMatch = ERROR_LITERAL_RE.exec(expr.slice(i));
+      if (!errMatch) {
+        throw new FormulaError("#ERR!");
+      }
+      tokens.push({
+        type: "error",
+        value: errMatch[1].toUpperCase(),
+        pos: i,
+      });
+      i += errMatch[1].length;
       continue;
     }
 
@@ -211,7 +276,7 @@ class FormulaAstParser {
     if (this.tokens.length === 0) {
       throw new FormulaError("#ERR!");
     }
-    const expr = this.parseAddSub();
+    const expr = this.parseComparison();
     if (this.pos < this.tokens.length) {
       throw new FormulaError("#ERR!");
     }
@@ -226,6 +291,21 @@ class FormulaAstParser {
     const token = this.tokens[this.pos];
     this.pos += 1;
     return token;
+  }
+
+  private parseComparison(): FormulaNode {
+    let left = this.parseAddSub();
+    while (true) {
+      const next = this.peek();
+      if (next?.type === "cmp") {
+        this.consume();
+        const right = this.parseAddSub();
+        left = { type: "binary", op: next.value, left, right };
+      } else {
+        break;
+      }
+    }
+    return left;
   }
 
   private parseAddSub(): FormulaNode {
@@ -287,9 +367,14 @@ class FormulaAstParser {
       return { type: "string", value: token.value };
     }
 
+    if (token.type === "error") {
+      this.consume();
+      return { type: "error", message: token.value };
+    }
+
     if (token.type === "lparen") {
       this.consume();
-      const inner = this.parseAddSub();
+      const inner = this.parseComparison();
       if (this.peek()?.type !== "rparen") {
         throw new FormulaError("#ERR!");
       }
@@ -337,6 +422,10 @@ class FormulaAstParser {
         return { type: "cell", ref: toCellRef(coord.row, coord.col) };
       }
 
+      if (/^[A-Za-z]+\d+$/.test(upper)) {
+        throw new FormulaError("#REF!");
+      }
+
       throw new FormulaError("#NAME?");
     }
 
@@ -349,7 +438,7 @@ class FormulaAstParser {
 
     if (this.peek()?.type !== "rparen") {
       while (true) {
-        args.push(this.parseAddSub());
+        args.push(this.parseComparison());
         if (this.peek()?.type === "comma") {
           this.consume();
         } else {
@@ -382,11 +471,87 @@ function toNumber(val: CellPrimitive): number {
   if (typeof val === "boolean") {
     return val ? 1 : 0;
   }
-  const n = Number(val);
+  const trimmed = val.trim();
+  if (trimmed === "") {
+    return 0;
+  }
+  const n = Number(trimmed);
   if (Number.isNaN(n)) {
     throw new FormulaError("#VALUE!");
   }
   return n;
+}
+
+function areEqual(left: CellPrimitive, right: CellPrimitive): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left === null) {
+    return right === "" || right === 0 || right === false;
+  }
+  if (right === null) {
+    return left === "" || left === 0 || left === false;
+  }
+  return false;
+}
+
+function compareValues(
+  op: ComparisonOp,
+  left: CellPrimitive,
+  right: CellPrimitive,
+): boolean {
+  if (op === "=") {
+    return areEqual(left, right);
+  }
+  if (op === "<>" || op === "!=") {
+    return !areEqual(left, right);
+  }
+
+  if (typeof left === "string" && typeof right === "string") {
+    switch (op) {
+      case "<":
+        return left < right;
+      case "<=":
+        return left <= right;
+      case ">":
+        return left > right;
+      case ">=":
+        return left >= right;
+    }
+  }
+
+  const a = toNumber(left);
+  const b = toNumber(right);
+  switch (op) {
+    case "<":
+      return a < b;
+    case "<=":
+      return a <= b;
+    case ">":
+      return a > b;
+    case ">=":
+      return a >= b;
+  }
+}
+
+function toConditionBoolean(val: CellPrimitive): boolean {
+  if (typeof val === "boolean") {
+    return val;
+  }
+  if (typeof val === "number") {
+    return val !== 0;
+  }
+  if (val === null || val === "") {
+    return false;
+  }
+  const lower = val.trim().toLowerCase();
+  if (lower === "true") {
+    return true;
+  }
+  if (lower === "false") {
+    return false;
+  }
+  throw new FormulaError("#VALUE!");
 }
 
 export function evaluateFormulaAst(
@@ -398,6 +563,8 @@ export function evaluateFormulaAst(
     case "string":
     case "boolean":
       return node.value;
+    case "error":
+      throw new FormulaError(node.message);
     case "cell":
       return resolveRef(node.ref);
     case "range": {
@@ -412,8 +579,23 @@ export function evaluateFormulaAst(
       return node.op === "-" ? -operandVal : operandVal;
     }
     case "binary": {
-      const leftVal = toNumber(evaluateFormulaAst(node.left, resolveRef));
-      const rightVal = toNumber(evaluateFormulaAst(node.right, resolveRef));
+      const left = evaluateFormulaAst(node.left, resolveRef);
+      const right = evaluateFormulaAst(node.right, resolveRef);
+
+      if (
+        node.op === "=" ||
+        node.op === "<>" ||
+        node.op === "!=" ||
+        node.op === "<" ||
+        node.op === "<=" ||
+        node.op === ">" ||
+        node.op === ">="
+      ) {
+        return compareValues(node.op, left, right);
+      }
+
+      const leftVal = toNumber(left);
+      const rightVal = toNumber(right);
       switch (node.op) {
         case "+":
           return leftVal + rightVal;
@@ -430,6 +612,26 @@ export function evaluateFormulaAst(
       throw new FormulaError("#ERR!");
     }
     case "call": {
+      if (node.name === "IF") {
+        if (node.args.length < 2 || node.args.length > 3) {
+          throw new FormulaError("#ERR!");
+        }
+        const condition = toConditionBoolean(
+          evaluateFormulaAst(node.args[0], resolveRef),
+        );
+        if (condition) {
+          return evaluateFormulaAst(node.args[1], resolveRef);
+        }
+        if (node.args.length === 3) {
+          return evaluateFormulaAst(node.args[2], resolveRef);
+        }
+        return false;
+      }
+
+      if (node.args.length === 0) {
+        throw new FormulaError("#ERR!");
+      }
+
       const values: CellPrimitive[] = [];
       for (const arg of node.args) {
         if (arg.type === "range") {
