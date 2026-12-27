@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   addSheet,
+  copyFormat,
   createInitialWorkbook,
   deleteSheet,
   formatCellValue,
@@ -8,13 +9,16 @@ import {
   getCell,
   renameSheet,
   setActiveSheet,
+  setCellFormat,
   setCellRaw,
   sheetToCsv,
   toCellRef,
   WorkbookHistory,
   type CellCoord,
+  type CellFormat,
   type WorkbookState,
 } from '@voice-sheets/engine'
+import { FormattingToolbar } from './components/FormattingToolbar'
 import { FormulaBar } from './components/FormulaBar'
 import { SheetTabBar } from './components/SheetTabBar'
 import { SpreadsheetGrid } from './components/SpreadsheetGrid'
@@ -23,6 +27,11 @@ import './App.css'
 interface EditDraft {
   coord: CellCoord
   value: string
+}
+
+interface FormatPainterSource {
+  sheetId: string
+  ref: string
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -34,7 +43,12 @@ function isEditableTarget(target: EventTarget | null): boolean {
     return false
   }
   const tag = target.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  )
 }
 
 function App() {
@@ -47,11 +61,14 @@ function App() {
   })
   const [inlineEdit, setInlineEdit] = useState<EditDraft | null>(null)
   const [formulaEdit, setFormulaEdit] = useState<EditDraft | null>(null)
+  const [formatPainterSource, setFormatPainterSource] =
+    useState<FormatPainterSource | null>(null)
 
   const historyRef = useRef<WorkbookHistory>(history)
   const selectedCoordRef = useRef<CellCoord>(selectedCoord)
   const inlineEditRef = useRef<EditDraft | null>(null)
   const formulaEditRef = useRef<EditDraft | null>(null)
+  const formatPainterRef = useRef<FormatPainterSource | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
   const formulaInputRef = useRef<HTMLInputElement>(null)
@@ -68,6 +85,11 @@ function App() {
   const updateSelectedCoord = useCallback((nextCoord: CellCoord) => {
     selectedCoordRef.current = nextCoord
     setSelectedCoord(nextCoord)
+  }, [])
+
+  const clearFormatPainter = useCallback(() => {
+    formatPainterRef.current = null
+    setFormatPainterSource(null)
   }, [])
 
   const clampSelectionToWorkbook = useCallback(
@@ -131,6 +153,7 @@ function App() {
   }, [commitDraft])
 
   const handleUndo = useCallback(() => {
+    clearFormatPainter()
     const nextHistory = historyRef.current.undo()
     if (nextHistory !== historyRef.current) {
       historyRef.current = nextHistory
@@ -138,9 +161,10 @@ function App() {
       clampSelectionToWorkbook(nextHistory.present)
     }
     focusGrid()
-  }, [clampSelectionToWorkbook, focusGrid])
+  }, [clampSelectionToWorkbook, clearFormatPainter, focusGrid])
 
   const handleRedo = useCallback(() => {
+    clearFormatPainter()
     const nextHistory = historyRef.current.redo()
     if (nextHistory !== historyRef.current) {
       historyRef.current = nextHistory
@@ -148,7 +172,7 @@ function App() {
       clampSelectionToWorkbook(nextHistory.present)
     }
     focusGrid()
-  }, [clampSelectionToWorkbook, focusGrid])
+  }, [clampSelectionToWorkbook, clearFormatPainter, focusGrid])
 
   useEffect(() => {
     const handleWindowKeyDown = (e: KeyboardEvent) => {
@@ -220,10 +244,31 @@ function App() {
   const handleSelectCell = useCallback(
     (row: number, col: number) => {
       flushActiveEdits()
+      const painterSource = formatPainterRef.current
+      if (painterSource) {
+        const destRef = toCellRef(row, col)
+        const targetSheetId = getActiveSheet(historyRef.current.present).id
+        commitWorkbookUpdate((prev) =>
+          copyFormat(
+            prev,
+            painterSource.ref,
+            destRef,
+            painterSource.sheetId,
+            targetSheetId,
+          ),
+        )
+        clearFormatPainter()
+      }
       updateSelectedCoord({ row, col })
       focusGrid()
     },
-    [flushActiveEdits, focusGrid, updateSelectedCoord],
+    [
+      clearFormatPainter,
+      commitWorkbookUpdate,
+      flushActiveEdits,
+      focusGrid,
+      updateSelectedCoord,
+    ],
   )
 
   const handleJumpSelection = useCallback(
@@ -239,6 +284,7 @@ function App() {
 
   const handleStartInlineEdit = useCallback(
     (row: number, col: number, initialValue?: string) => {
+      clearFormatPainter()
       if (formulaEditRef.current) {
         commitDraft(formulaEditRef.current)
         formulaEditRef.current = null
@@ -264,7 +310,7 @@ function App() {
       inlineEditRef.current = nextDraft
       setInlineEdit(nextDraft)
     },
-    [commitDraft, updateSelectedCoord],
+    [clearFormatPainter, commitDraft, updateSelectedCoord],
   )
 
   const handleInlineEditChange = useCallback((value: string) => {
@@ -364,6 +410,34 @@ function App() {
     }
   }, [commitDraft])
 
+  const handleUpdateFormat = useCallback(
+    (patch: Partial<CellFormat>) => {
+      flushActiveEdits()
+      const coord = selectedCoordRef.current
+      const ref = toCellRef(coord.row, coord.col)
+      commitWorkbookUpdate((prev) => setCellFormat(prev, ref, patch))
+    },
+    [commitWorkbookUpdate, flushActiveEdits],
+  )
+
+  const handleToggleFormatPainter = useCallback(() => {
+    flushActiveEdits()
+    if (formatPainterRef.current) {
+      clearFormatPainter()
+      focusGrid()
+      return
+    }
+    const sheet = getActiveSheet(historyRef.current.present)
+    const coord = selectedCoordRef.current
+    const nextSource: FormatPainterSource = {
+      sheetId: sheet.id,
+      ref: toCellRef(coord.row, coord.col),
+    }
+    formatPainterRef.current = nextSource
+    setFormatPainterSource(nextSource)
+    focusGrid()
+  }, [clearFormatPainter, flushActiveEdits, focusGrid])
+
   const handleSelectSheet = useCallback(
     (sheetId: string) => {
       flushActiveEdits()
@@ -444,7 +518,9 @@ function App() {
         ? formulaEdit.value
         : (selectedCell?.raw ?? '')
 
-  const populatedCount = Object.keys(activeSheet.cells).length
+  const populatedCount = Object.values(activeSheet.cells).filter(
+    (cell) => cell.raw !== '',
+  ).length
 
   return (
     <div className="spreadsheet-app">
@@ -493,6 +569,13 @@ function App() {
         </div>
       </header>
 
+      <FormattingToolbar
+        format={selectedCell?.format}
+        isFormatPainterActive={formatPainterSource !== null}
+        onUpdateFormat={handleUpdateFormat}
+        onToggleFormatPainter={handleToggleFormatPainter}
+      />
+
       <FormulaBar
         cellRef={selectedRef}
         value={formulaBarValue}
@@ -509,6 +592,7 @@ function App() {
         selectedCoord={selectedCoord}
         editingCoord={inlineEdit ? inlineEdit.coord : null}
         editValue={inlineEdit ? inlineEdit.value : ''}
+        isFormatPainterActive={formatPainterSource !== null}
         gridRef={gridRef}
         onSelect={handleSelectCell}
         onStartEdit={handleStartInlineEdit}
@@ -519,6 +603,7 @@ function App() {
         onMoveSelection={moveSelection}
         onJumpSelection={handleJumpSelection}
         onClearSelected={handleClearSelected}
+        onCancelFormatPainter={clearFormatPainter}
       />
 
       <SheetTabBar
@@ -533,12 +618,16 @@ function App() {
 
       <footer className="status-bar">
         <span className="status-hints">
-          Click or Arrow keys to navigate · Double-click or Enter to edit · Esc to cancel
+          {formatPainterSource
+            ? `Format Painter active (copied from ${formatPainterSource.ref}) — click a destination cell or press Esc`
+            : 'Click or Arrow keys to navigate · Double-click or Enter to edit · Esc to cancel'}
         </span>
         <span className="status-summary">
           {selectedRef}
-          {selectedCell ? ` = ${formatCellValue(selectedCell)}` : ''} ·{' '}
-          {populatedCount} {populatedCount === 1 ? 'cell' : 'cells'} populated
+          {selectedCell && selectedCell.raw !== ''
+            ? ` = ${formatCellValue(selectedCell)}`
+            : ''}{' '}
+          · {populatedCount} {populatedCount === 1 ? 'cell' : 'cells'} populated
         </span>
       </footer>
     </div>
