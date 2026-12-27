@@ -238,6 +238,141 @@
   cursor: crosshair;
 }
 
+/* Sort & Filter Bar */
+.sort-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border-grid);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.sf-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sf-select,
+.sf-input {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--sans);
+  font-size: 12px;
+}
+
+.sf-input {
+  width: 140px;
+}
+
+.sf-btn {
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s, border-color 0.12s, opacity 0.12s;
+}
+
+.sf-btn:hover:not(:disabled) {
+  background: var(--bg-header);
+}
+
+.sf-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sf-apply-btn {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+}
+
+.sf-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  margin-left: 2px;
+}
+
+.sf-active-filters {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-header-active);
+  color: var(--accent-hover);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sf-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sf-chip-remove:hover {
+  background: rgba(37, 99, 235, 0.16);
+}
+
+.sf-row-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+tr.has-hidden-gap > th,
+tr.has-hidden-gap > td {
+  border-top: 2px dashed var(--accent);
+}
+
+.empty-filter-cell {
+  padding: 20px 16px;
+  text-align: left;
+  color: var(--text-muted);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 /* Formula Bar */
 .formula-bar {
   display: flex;

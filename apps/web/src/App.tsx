@@ -1,26 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   addSheet,
+  clearFilters,
   copyFormat,
   createInitialWorkbook,
   deleteSheet,
   formatCellValue,
   getActiveSheet,
   getCell,
+  getVisibleRows,
+  removeColumnFilter,
   renameSheet,
   setActiveSheet,
   setCellFormat,
   setCellRaw,
+  setColumnFilter,
   sheetToCsv,
+  sortRows,
   toCellRef,
   WorkbookHistory,
   type CellCoord,
   type CellFormat,
+  type ColumnFilter,
+  type SortDirection,
   type WorkbookState,
 } from '@voice-sheets/engine'
 import { FormattingToolbar } from './components/FormattingToolbar'
 import { FormulaBar } from './components/FormulaBar'
 import { SheetTabBar } from './components/SheetTabBar'
+import { SortFilterBar } from './components/SortFilterBar'
 import { SpreadsheetGrid } from './components/SpreadsheetGrid'
 import './App.css'
 
@@ -75,6 +83,7 @@ function App() {
 
   const workbook = history.present
   const activeSheet = getActiveSheet(workbook)
+  const visibleRows = useMemo(() => getVisibleRows(activeSheet), [activeSheet])
   const selectedRef = toCellRef(selectedCoord.row, selectedCoord.col)
   const selectedCell = getCell(activeSheet, selectedRef)
 
@@ -95,11 +104,15 @@ function App() {
   const clampSelectionToWorkbook = useCallback(
     (wb: WorkbookState) => {
       const sheet = getActiveSheet(wb)
+      const nextVisible = getVisibleRows(sheet)
       const current = selectedCoordRef.current
-      const clampedRow = clamp(current.row, 0, sheet.rowCount - 1)
+      let nextRow = clamp(current.row, 0, sheet.rowCount - 1)
+      if (nextVisible.length > 0 && !nextVisible.includes(nextRow)) {
+        nextRow = nextVisible[0]
+      }
       const clampedCol = clamp(current.col, 0, sheet.colCount - 1)
-      if (clampedRow !== current.row || clampedCol !== current.col) {
-        updateSelectedCoord({ row: clampedRow, col: clampedCol })
+      if (nextRow !== current.row || clampedCol !== current.col) {
+        updateSelectedCoord({ row: nextRow, col: clampedCol })
       }
     },
     [updateSelectedCoord],
@@ -211,25 +224,36 @@ function App() {
   const moveSelection = useCallback(
     (deltaRow: number, deltaCol: number, wrap = false) => {
       const sheet = getActiveSheet(historyRef.current.present)
+      const currentVisible = getVisibleRows(sheet)
       const current = selectedCoordRef.current
-      let nextRow = current.row + deltaRow
+      let nextRow = current.row
       let nextCol = current.col + deltaCol
 
       if (wrap) {
         if (nextCol >= sheet.colCount) {
-          if (current.row < sheet.rowCount - 1) {
-            nextRow = current.row + 1
+          const idx = currentVisible.indexOf(current.row)
+          if (idx !== -1 && idx < currentVisible.length - 1) {
+            nextRow = currentVisible[idx + 1]
             nextCol = 0
           } else {
             nextCol = sheet.colCount - 1
           }
         } else if (nextCol < 0) {
-          if (current.row > 0) {
-            nextRow = current.row - 1
+          const idx = currentVisible.indexOf(current.row)
+          if (idx > 0) {
+            nextRow = currentVisible[idx - 1]
             nextCol = sheet.colCount - 1
           } else {
             nextCol = 0
           }
+        }
+      } else if (deltaRow !== 0 && currentVisible.length > 0) {
+        const idx = currentVisible.indexOf(current.row)
+        if (idx === -1) {
+          nextRow = currentVisible[0]
+        } else {
+          const nextIdx = clamp(idx + deltaRow, 0, currentVisible.length - 1)
+          nextRow = currentVisible[nextIdx]
         }
       }
 
@@ -274,8 +298,16 @@ function App() {
   const handleJumpSelection = useCallback(
     (row: number, col: number) => {
       const sheet = getActiveSheet(historyRef.current.present)
+      const currentVisible = getVisibleRows(sheet)
+      let targetRow = clamp(row, 0, sheet.rowCount - 1)
+      if (currentVisible.length > 0 && !currentVisible.includes(targetRow)) {
+        targetRow =
+          targetRow <= currentVisible[0]
+            ? currentVisible[0]
+            : currentVisible[currentVisible.length - 1]
+      }
       updateSelectedCoord({
-        row: clamp(row, 0, sheet.rowCount - 1),
+        row: targetRow,
         col: clamp(col, 0, sheet.colCount - 1),
       })
     },
@@ -438,6 +470,54 @@ function App() {
     focusGrid()
   }, [clearFormatPainter, flushActiveEdits, focusGrid])
 
+  const handleSort = useCallback(
+    (col: number, direction: SortDirection, hasHeader: boolean) => {
+      flushActiveEdits()
+      const nextWb = commitWorkbookUpdate((prev) =>
+        sortRows(prev, [{ col, direction }], { hasHeader }),
+      )
+      clampSelectionToWorkbook(nextWb)
+      focusGrid()
+    },
+    [clampSelectionToWorkbook, commitWorkbookUpdate, flushActiveEdits, focusGrid],
+  )
+
+  const handleApplyFilter = useCallback(
+    (filter: ColumnFilter) => {
+      flushActiveEdits()
+      const nextWb = commitWorkbookUpdate((prev) =>
+        setColumnFilter(prev, filter),
+      )
+      clampSelectionToWorkbook(nextWb)
+      focusGrid()
+    },
+    [clampSelectionToWorkbook, commitWorkbookUpdate, flushActiveEdits, focusGrid],
+  )
+
+  const handleRemoveFilter = useCallback(
+    (col: number) => {
+      flushActiveEdits()
+      const nextWb = commitWorkbookUpdate((prev) =>
+        removeColumnFilter(prev, col),
+      )
+      clampSelectionToWorkbook(nextWb)
+      focusGrid()
+    },
+    [clampSelectionToWorkbook, commitWorkbookUpdate, flushActiveEdits, focusGrid],
+  )
+
+  const handleClearFilters = useCallback(() => {
+    flushActiveEdits()
+    const nextWb = commitWorkbookUpdate((prev) => clearFilters(prev))
+    clampSelectionToWorkbook(nextWb)
+    focusGrid()
+  }, [
+    clampSelectionToWorkbook,
+    commitWorkbookUpdate,
+    flushActiveEdits,
+    focusGrid,
+  ])
+
   const handleSelectSheet = useCallback(
     (sheetId: string) => {
       flushActiveEdits()
@@ -576,6 +656,18 @@ function App() {
         onToggleFormatPainter={handleToggleFormatPainter}
       />
 
+      <SortFilterBar
+        colCount={activeSheet.colCount}
+        selectedCol={selectedCoord.col}
+        activeFilters={activeSheet.filters ?? []}
+        visibleRowCount={visibleRows.length}
+        totalRowCount={activeSheet.rowCount}
+        onSort={handleSort}
+        onApplyFilter={handleApplyFilter}
+        onRemoveFilter={handleRemoveFilter}
+        onClearFilters={handleClearFilters}
+      />
+
       <FormulaBar
         cellRef={selectedRef}
         value={formulaBarValue}
@@ -604,6 +696,7 @@ function App() {
         onJumpSelection={handleJumpSelection}
         onClearSelected={handleClearSelected}
         onCancelFormatPainter={clearFormatPainter}
+        onClearFilters={handleClearFilters}
       />
 
       <SheetTabBar

@@ -48,6 +48,16 @@ export {
   setCellFormat,
   copyFormat,
 } from "./format.js";
+export {
+  sortRows,
+  matchesFilter,
+  isRowVisible,
+  getVisibleRows,
+  setColumnFilter,
+  removeColumnFilter,
+  clearFilters,
+  type SortOptions,
+} from "./sortFilter.js";
 export { sheetToCsv } from "./csv.js";
 export {
   addSheet,
