@@ -40,23 +40,34 @@ export function parseCellRef(ref: string): { row: number; col: number } | null {
   return { row, col };
 }
 
-type Token =
+export type Token =
+  | { type: "number"; value: number; pos: number }
+  | { type: "string"; value: string; pos: number }
+  | { type: "ident"; value: string; pos: number }
+  | { type: "op"; value: "+" | "-" | "*" | "/"; pos: number }
+  | { type: "lparen"; pos: number }
+  | { type: "rparen"; pos: number }
+  | { type: "comma"; pos: number }
+  | { type: "colon"; pos: number };
+
+export type FormulaNode =
   | { type: "number"; value: number }
   | { type: "string"; value: string }
-  | { type: "ident"; value: string }
-  | { type: "op"; value: string }
-  | { type: "lparen" }
-  | { type: "rparen" }
-  | { type: "comma" }
-  | { type: "colon" };
+  | { type: "boolean"; value: boolean }
+  | { type: "cell"; ref: string }
+  | { type: "range"; start: string; end: string }
+  | { type: "unary"; op: "+" | "-"; operand: FormulaNode }
+  | { type: "binary"; op: "+" | "-" | "*" | "/"; left: FormulaNode; right: FormulaNode }
+  | { type: "call"; name: string; args: FormulaNode[] };
 
-class FormulaError extends Error {
+export class FormulaError extends Error {
   constructor(message: string) {
     super(message);
+    this.name = "FormulaError";
   }
 }
 
-function tokenize(expr: string): Token[] {
+export function tokenize(expr: string): Token[] {
   const tokens: Token[] = [];
   let i = 0;
 
@@ -69,36 +80,37 @@ function tokenize(expr: string): Token[] {
     }
 
     if (ch === "+" || ch === "-" || ch === "*" || ch === "/") {
-      tokens.push({ type: "op", value: ch });
+      tokens.push({ type: "op", value: ch, pos: i });
       i += 1;
       continue;
     }
 
     if (ch === "(") {
-      tokens.push({ type: "lparen" });
+      tokens.push({ type: "lparen", pos: i });
       i += 1;
       continue;
     }
 
     if (ch === ")") {
-      tokens.push({ type: "rparen" });
+      tokens.push({ type: "rparen", pos: i });
       i += 1;
       continue;
     }
 
     if (ch === ",") {
-      tokens.push({ type: "comma" });
+      tokens.push({ type: "comma", pos: i });
       i += 1;
       continue;
     }
 
     if (ch === ":") {
-      tokens.push({ type: "colon" });
+      tokens.push({ type: "colon", pos: i });
       i += 1;
       continue;
     }
 
     if (ch === '"') {
+      const startPos = i;
       i += 1;
       let str = "";
       let closed = false;
@@ -120,11 +132,12 @@ function tokenize(expr: string): Token[] {
       if (!closed) {
         throw new FormulaError("#ERR!");
       }
-      tokens.push({ type: "string", value: str });
+      tokens.push({ type: "string", value: str, pos: startPos });
       continue;
     }
 
     if (/\d/.test(ch) || (ch === "." && /\d/.test(expr[i + 1] ?? ""))) {
+      const startPos = i;
       let numStr = "";
       let sawDot = false;
       while (i < expr.length) {
@@ -144,17 +157,18 @@ function tokenize(expr: string): Token[] {
       if (Number.isNaN(parsed)) {
         throw new FormulaError("#ERR!");
       }
-      tokens.push({ type: "number", value: parsed });
+      tokens.push({ type: "number", value: parsed, pos: startPos });
       continue;
     }
 
     if (/[A-Za-z_]/.test(ch)) {
+      const startPos = i;
       let ident = "";
       while (i < expr.length && /[A-Za-z0-9_]/.test(expr[i])) {
         ident += expr[i];
         i += 1;
       }
-      tokens.push({ type: "ident", value: ident });
+      tokens.push({ type: "ident", value: ident, pos: startPos });
       continue;
     }
 
@@ -162,6 +176,200 @@ function tokenize(expr: string): Token[] {
   }
 
   return tokens;
+}
+
+export function expandRange(startRef: string, endRef: string): string[] {
+  const start = parseCellRef(startRef);
+  const end = parseCellRef(endRef);
+  if (!start || !end) {
+    throw new FormulaError("#REF!");
+  }
+
+  const minRow = Math.min(start.row, end.row);
+  const maxRow = Math.max(start.row, end.row);
+  const minCol = Math.min(start.col, end.col);
+  const maxCol = Math.max(start.col, end.col);
+
+  const refs: string[] = [];
+  for (let r = minRow; r <= maxRow; r += 1) {
+    for (let c = minCol; c <= maxCol; c += 1) {
+      refs.push(toCellRef(r, c));
+    }
+  }
+  return refs;
+}
+
+class FormulaAstParser {
+  private pos = 0;
+  private readonly tokens: readonly Token[];
+
+  constructor(tokens: readonly Token[]) {
+    this.tokens = tokens;
+  }
+
+  parse(): FormulaNode {
+    if (this.tokens.length === 0) {
+      throw new FormulaError("#ERR!");
+    }
+    const expr = this.parseAddSub();
+    if (this.pos < this.tokens.length) {
+      throw new FormulaError("#ERR!");
+    }
+    return expr;
+  }
+
+  private peek(offset = 0): Token | undefined {
+    return this.tokens[this.pos + offset];
+  }
+
+  private consume(): Token {
+    const token = this.tokens[this.pos];
+    this.pos += 1;
+    return token;
+  }
+
+  private parseAddSub(): FormulaNode {
+    let left = this.parseMulDiv();
+    while (true) {
+      const next = this.peek();
+      if (next?.type === "op" && (next.value === "+" || next.value === "-")) {
+        this.consume();
+        const right = this.parseMulDiv();
+        left = { type: "binary", op: next.value, left, right };
+      } else {
+        break;
+      }
+    }
+    return left;
+  }
+
+  private parseMulDiv(): FormulaNode {
+    let left = this.parseUnary();
+    while (true) {
+      const next = this.peek();
+      if (next?.type === "op" && (next.value === "*" || next.value === "/")) {
+        this.consume();
+        const right = this.parseUnary();
+        left = { type: "binary", op: next.value, left, right };
+      } else {
+        break;
+      }
+    }
+    return left;
+  }
+
+  private parseUnary(): FormulaNode {
+    const next = this.peek();
+    if (next?.type === "op" && (next.value === "+" || next.value === "-")) {
+      this.consume();
+      return {
+        type: "unary",
+        op: next.value,
+        operand: this.parseUnary(),
+      };
+    }
+    return this.parsePrimary();
+  }
+
+  private parsePrimary(): FormulaNode {
+    const token = this.peek();
+    if (!token) {
+      throw new FormulaError("#ERR!");
+    }
+
+    if (token.type === "number") {
+      this.consume();
+      return { type: "number", value: token.value };
+    }
+
+    if (token.type === "string") {
+      this.consume();
+      return { type: "string", value: token.value };
+    }
+
+    if (token.type === "lparen") {
+      this.consume();
+      const inner = this.parseAddSub();
+      if (this.peek()?.type !== "rparen") {
+        throw new FormulaError("#ERR!");
+      }
+      this.consume();
+      return inner;
+    }
+
+    if (token.type === "ident") {
+      const ident = token.value;
+      const upper = ident.toUpperCase();
+      this.consume();
+
+      if (this.peek()?.type === "lparen") {
+        return this.parseFunctionCall(upper);
+      }
+
+      if (this.peek()?.type === "colon") {
+        this.consume();
+        const endToken = this.peek();
+        if (endToken?.type !== "ident") {
+          throw new FormulaError("#REF!");
+        }
+        this.consume();
+        const startCoord = parseCellRef(upper);
+        const endCoord = parseCellRef(endToken.value);
+        if (!startCoord || !endCoord) {
+          throw new FormulaError("#REF!");
+        }
+        return {
+          type: "range",
+          start: toCellRef(startCoord.row, startCoord.col),
+          end: toCellRef(endCoord.row, endCoord.col),
+        };
+      }
+
+      if (upper === "TRUE") {
+        return { type: "boolean", value: true };
+      }
+      if (upper === "FALSE") {
+        return { type: "boolean", value: false };
+      }
+
+      const coord = parseCellRef(upper);
+      if (coord) {
+        return { type: "cell", ref: toCellRef(coord.row, coord.col) };
+      }
+
+      throw new FormulaError("#NAME?");
+    }
+
+    throw new FormulaError("#ERR!");
+  }
+
+  private parseFunctionCall(name: string): FormulaNode {
+    this.consume(); // "("
+    const args: FormulaNode[] = [];
+
+    if (this.peek()?.type !== "rparen") {
+      while (true) {
+        args.push(this.parseAddSub());
+        if (this.peek()?.type === "comma") {
+          this.consume();
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (this.peek()?.type !== "rparen") {
+      throw new FormulaError("#ERR!");
+    }
+    this.consume();
+
+    return { type: "call", name, args };
+  }
+}
+
+export function parseFormula(expr: string): FormulaNode {
+  const tokens = tokenize(expr);
+  return new FormulaAstParser(tokens).parse();
 }
 
 function toNumber(val: CellPrimitive): number {
@@ -181,239 +389,108 @@ function toNumber(val: CellPrimitive): number {
   return n;
 }
 
-function expandRange(startRef: string, endRef: string): string[] {
-  const start = parseCellRef(startRef);
-  const end = parseCellRef(endRef);
-  if (!start || !end) {
-    throw new FormulaError("#REF!");
-  }
-  const minRow = Math.min(start.row, end.row);
-  const maxRow = Math.max(start.row, end.row);
-  const minCol = Math.min(start.col, end.col);
-  const maxCol = Math.max(start.col, end.col);
-
-  const refs: string[] = [];
-  for (let r = minRow; r <= maxRow; r += 1) {
-    for (let c = minCol; c <= maxCol; c += 1) {
-      refs.push(toCellRef(r, c));
-    }
-  }
-  return refs;
-}
-
-class FormulaParser {
-  private pos = 0;
-  private readonly tokens: Token[];
-  private readonly resolveRef: (ref: string) => CellPrimitive;
-
-  constructor(tokens: Token[], resolveRef: (ref: string) => CellPrimitive) {
-    this.tokens = tokens;
-    this.resolveRef = resolveRef;
-  }
-
-  parse(): CellPrimitive {
-    if (this.tokens.length === 0) {
-      throw new FormulaError("#ERR!");
-    }
-    const result = this.parseAddSub();
-    if (this.pos < this.tokens.length) {
-      throw new FormulaError("#ERR!");
-    }
-    return result;
-  }
-
-  private peek(): Token | undefined {
-    return this.tokens[this.pos];
-  }
-
-  private consume(): Token {
-    const token = this.tokens[this.pos];
-    this.pos += 1;
-    return token;
-  }
-
-  private parseAddSub(): CellPrimitive {
-    let left = this.parseMulDiv();
-    while (true) {
-      const next = this.peek();
-      if (next?.type === "op" && (next.value === "+" || next.value === "-")) {
-        this.consume();
-        const right = this.parseMulDiv();
-        const a = toNumber(left);
-        const b = toNumber(right);
-        left = next.value === "+" ? a + b : a - b;
-      } else {
-        break;
+export function evaluateFormulaAst(
+  node: FormulaNode,
+  resolveRef: (ref: string) => CellPrimitive,
+): CellPrimitive {
+  switch (node.type) {
+    case "number":
+    case "string":
+    case "boolean":
+      return node.value;
+    case "cell":
+      return resolveRef(node.ref);
+    case "range": {
+      const refs = expandRange(node.start, node.end);
+      if (refs.length === 1) {
+        return resolveRef(refs[0]);
       }
+      throw new FormulaError("#VALUE!");
     }
-    return left;
-  }
-
-  private parseMulDiv(): CellPrimitive {
-    let left = this.parseUnary();
-    while (true) {
-      const next = this.peek();
-      if (next?.type === "op" && (next.value === "*" || next.value === "/")) {
-        this.consume();
-        const right = this.parseUnary();
-        const a = toNumber(left);
-        const b = toNumber(right);
-        if (next.value === "/") {
-          if (b === 0) {
+    case "unary": {
+      const operandVal = toNumber(evaluateFormulaAst(node.operand, resolveRef));
+      return node.op === "-" ? -operandVal : operandVal;
+    }
+    case "binary": {
+      const leftVal = toNumber(evaluateFormulaAst(node.left, resolveRef));
+      const rightVal = toNumber(evaluateFormulaAst(node.right, resolveRef));
+      switch (node.op) {
+        case "+":
+          return leftVal + rightVal;
+        case "-":
+          return leftVal - rightVal;
+        case "*":
+          return leftVal * rightVal;
+        case "/":
+          if (rightVal === 0) {
             throw new FormulaError("#DIV/0!");
           }
-          left = a / b;
-        } else {
-          left = a * b;
-        }
-      } else {
-        break;
+          return leftVal / rightVal;
       }
-    }
-    return left;
-  }
-
-  private parseUnary(): CellPrimitive {
-    const next = this.peek();
-    if (next?.type === "op" && (next.value === "+" || next.value === "-")) {
-      this.consume();
-      const val = toNumber(this.parseUnary());
-      return next.value === "-" ? -val : val;
-    }
-    return this.parsePrimary();
-  }
-
-  private parsePrimary(): CellPrimitive {
-    const token = this.peek();
-    if (!token) {
       throw new FormulaError("#ERR!");
     }
-
-    if (token.type === "number" || token.type === "string") {
-      this.consume();
-      return token.value;
-    }
-
-    if (token.type === "lparen") {
-      this.consume();
-      const val = this.parseAddSub();
-      if (this.peek()?.type !== "rparen") {
-        throw new FormulaError("#ERR!");
-      }
-      this.consume();
-      return val;
-    }
-
-    if (token.type === "ident") {
-      this.consume();
-      const upper = token.value.toUpperCase();
-
-      if (this.peek()?.type === "lparen") {
-        return this.parseFunctionCall(upper);
-      }
-
-      if (upper === "TRUE") {
-        return true;
-      }
-      if (upper === "FALSE") {
-        return false;
-      }
-
-      if (parseCellRef(upper)) {
-        return this.resolveRef(upper);
-      }
-
-      throw new FormulaError("#NAME?");
-    }
-
-    throw new FormulaError("#ERR!");
-  }
-
-  private parseFunctionCall(name: string): CellPrimitive {
-    this.consume(); // "("
-    const values: CellPrimitive[] = [];
-
-    if (this.peek()?.type !== "rparen") {
-      while (true) {
-        const current = this.peek();
-        const nextAfter = this.tokens[this.pos + 1];
-        if (current?.type === "ident" && nextAfter?.type === "colon") {
-          const startIdent = current.value;
-          this.consume();
-          this.consume(); // ":"
-          const endToken = this.peek();
-          if (endToken?.type !== "ident") {
-            throw new FormulaError("#REF!");
-          }
-          this.consume();
-          const refs = expandRange(startIdent, endToken.value);
-          for (const ref of refs) {
-            values.push(this.resolveRef(ref));
+    case "call": {
+      const values: CellPrimitive[] = [];
+      for (const arg of node.args) {
+        if (arg.type === "range") {
+          for (const ref of expandRange(arg.start, arg.end)) {
+            values.push(resolveRef(ref));
           }
         } else {
-          values.push(this.parseAddSub());
-        }
-
-        if (this.peek()?.type === "comma") {
-          this.consume();
-        } else {
-          break;
+          values.push(evaluateFormulaAst(arg, resolveRef));
         }
       }
-    }
 
-    if (this.peek()?.type !== "rparen") {
-      throw new FormulaError("#ERR!");
-    }
-    this.consume();
+      const numericValues = values.filter(
+        (v): v is number => typeof v === "number" && !Number.isNaN(v),
+      );
 
-    const numericValues = values.filter(
-      (v): v is number => typeof v === "number" && !Number.isNaN(v),
-    );
-
-    switch (name) {
-      case "SUM":
-        return numericValues.reduce((acc, n) => acc + n, 0);
-      case "AVERAGE":
-      case "AVG":
-        if (numericValues.length === 0) {
-          throw new FormulaError("#DIV/0!");
+      switch (node.name) {
+        case "SUM":
+          return numericValues.reduce((acc, n) => acc + n, 0);
+        case "AVERAGE":
+        case "AVG":
+          if (numericValues.length === 0) {
+            throw new FormulaError("#DIV/0!");
+          }
+          return (
+            numericValues.reduce((acc, n) => acc + n, 0) / numericValues.length
+          );
+        case "MIN":
+          return numericValues.length === 0 ? 0 : Math.min(...numericValues);
+        case "MAX":
+          return numericValues.length === 0 ? 0 : Math.max(...numericValues);
+        case "COUNT":
+          return numericValues.length;
+        case "COUNTA":
+          return values.filter((v) => v !== null && v !== "").length;
+        case "ABS":
+          if (values.length !== 1) {
+            throw new FormulaError("#ERR!");
+          }
+          return Math.abs(toNumber(values[0]));
+        case "ROUND": {
+          if (values.length < 1 || values.length > 2) {
+            throw new FormulaError("#ERR!");
+          }
+          const num = toNumber(values[0]);
+          const digits =
+            values.length === 2 ? Math.trunc(toNumber(values[1])) : 0;
+          const factor = 10 ** digits;
+          return Math.round(num * factor) / factor;
         }
-        return (
-          numericValues.reduce((acc, n) => acc + n, 0) / numericValues.length
-        );
-      case "MIN":
-        if (numericValues.length === 0) {
-          return 0;
-        }
-        return Math.min(...numericValues);
-      case "MAX":
-        if (numericValues.length === 0) {
-          return 0;
-        }
-        return Math.max(...numericValues);
-      case "COUNT":
-        return numericValues.length;
-      case "COUNTA":
-        return values.filter((v) => v !== null && v !== "").length;
-      case "ABS":
-        if (values.length !== 1) {
-          throw new FormulaError("#ERR!");
-        }
-        return Math.abs(toNumber(values[0]));
-      case "ROUND": {
-        if (values.length < 1 || values.length > 2) {
-          throw new FormulaError("#ERR!");
-        }
-        const num = toNumber(values[0]);
-        const digits = values.length === 2 ? Math.trunc(toNumber(values[1])) : 0;
-        const factor = 10 ** digits;
-        return Math.round(num * factor) / factor;
+        default:
+          throw new FormulaError("#NAME?");
       }
-      default:
-        throw new FormulaError("#NAME?");
     }
   }
+}
+
+export function evaluateFormula(
+  expr: string,
+  resolveRef: (ref: string) => CellPrimitive,
+): CellPrimitive {
+  return evaluateFormulaAst(parseFormula(expr), resolveRef);
 }
 
 export function parseLiteralValue(raw: string): CellPrimitive {
@@ -434,72 +511,22 @@ export function parseLiteralValue(raw: string): CellPrimitive {
   return raw;
 }
 
-export function recalculateCells(
-  rawCells: Record<string, CellData>,
-): Record<string, CellData> {
-  const evaluated = new Map<string, CellData>();
-  const visiting = new Set<string>();
-
-  const evalCell = (ref: string): CellData | undefined => {
-    const existing = evaluated.get(ref);
-    if (existing) {
-      return existing;
-    }
-
-    const source = rawCells[ref];
-    if (!source) {
-      return undefined;
-    }
-
-    if (!source.raw.startsWith("=")) {
-      const result: CellData = {
-        raw: source.raw,
-        value: parseLiteralValue(source.raw),
-      };
-      evaluated.set(ref, result);
-      return result;
-    }
-
-    if (visiting.has(ref)) {
-      return { raw: source.raw, value: null, error: "#CYCLE!" };
-    }
-
-    visiting.add(ref);
-    try {
-      const tokens = tokenize(source.raw.slice(1));
-      const parser = new FormulaParser(tokens, (depRef) => {
-        if (visiting.has(depRef)) {
-          throw new FormulaError("#CYCLE!");
-        }
-        const dep = evalCell(depRef);
-        if (!dep) {
-          return null;
-        }
-        if (dep.error) {
-          throw new FormulaError(dep.error);
-        }
-        return dep.value;
-      });
-      const value = parser.parse();
-      const result: CellData = { raw: source.raw, value };
-      evaluated.set(ref, result);
-      return result;
-    } catch (err) {
-      const message = err instanceof FormulaError ? err.message : "#ERR!";
-      const result: CellData = { raw: source.raw, value: null, error: message };
-      evaluated.set(ref, result);
-      return result;
-    } finally {
-      visiting.delete(ref);
-    }
-  };
-
-  const nextCells: Record<string, CellData> = {};
-  for (const ref of Object.keys(rawCells)) {
-    const cell = evalCell(ref);
-    if (cell) {
-      nextCells[ref] = cell;
-    }
+export function evaluateCellData(
+  raw: string,
+  resolveRef: (ref: string) => CellPrimitive,
+): CellData {
+  if (!raw.startsWith("=")) {
+    return {
+      raw,
+      value: parseLiteralValue(raw),
+    };
   }
-  return nextCells;
+
+  try {
+    const value = evaluateFormula(raw.slice(1), resolveRef);
+    return { raw, value };
+  } catch (err) {
+    const message = err instanceof FormulaError ? err.message : "#ERR!";
+    return { raw, value: null, error: message };
+  }
 }
