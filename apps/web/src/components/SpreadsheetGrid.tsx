@@ -1,13 +1,61 @@
 import { memo, useEffect, useMemo, useRef } from 'react'
-import type { KeyboardEvent, RefObject } from 'react'
+import type { CSSProperties, KeyboardEvent, RefObject } from 'react'
 import {
   colToLabel,
   formatCellValue,
   toCellRef,
   type CellCoord,
   type CellData,
+  type CellFormat,
   type SheetData,
 } from '@voice-sheets/engine'
+
+function buildBorderBoxShadow(
+  borders: CellFormat['borders'],
+): string | undefined {
+  if (!borders) {
+    return undefined
+  }
+  if (borders === true) {
+    return 'inset 0 0 0 1px #334155'
+  }
+  const shadows: string[] = []
+  if (borders.top) shadows.push('inset 0 1px 0 0 #334155')
+  if (borders.right) shadows.push('inset -1px 0 0 0 #334155')
+  if (borders.bottom) shadows.push('inset 0 -1px 0 0 #334155')
+  if (borders.left) shadows.push('inset 1px 0 0 0 #334155')
+  return shadows.length > 0 ? shadows.join(', ') : undefined
+}
+
+function buildCellStyle(
+  format: CellFormat | undefined,
+  isError: boolean,
+): CSSProperties | undefined {
+  if (!format) {
+    return undefined
+  }
+  const style: CSSProperties = {}
+  if (format.fillColor) {
+    style.backgroundColor = format.fillColor
+  }
+  if (!isError && format.textColor) {
+    style.color = format.textColor
+  }
+  if (format.bold) {
+    style.fontWeight = 700
+  }
+  if (format.italic) {
+    style.fontStyle = 'italic'
+  }
+  if (format.align) {
+    style.textAlign = format.align
+  }
+  const borderShadow = buildBorderBoxShadow(format.borders)
+  if (borderShadow) {
+    style.boxShadow = borderShadow
+  }
+  return Object.keys(style).length > 0 ? style : undefined
+}
 
 interface GridCellProps {
   row: number
@@ -63,6 +111,8 @@ const GridCell = memo(function GridCell({
   const displayValue = formatCellValue(cell)
   const isError = Boolean(cell?.error)
   const isNumeric = !isError && typeof cell?.value === 'number'
+  const cellStyle = buildCellStyle(cell?.format, isError)
+  const hasCustomAlign = Boolean(cell?.format?.align)
 
   const handleInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -93,12 +143,13 @@ const GridCell = memo(function GridCell({
       role="gridcell"
       aria-selected={isSelected}
       data-cell-ref={cellRef}
+      style={cellStyle}
       className={[
         'grid-cell',
         isSelected ? 'is-selected' : '',
         isEditing ? 'is-editing' : '',
         isError ? 'is-error' : '',
-        isNumeric ? 'is-numeric' : '',
+        isNumeric && !hasCustomAlign ? 'is-numeric' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -135,6 +186,7 @@ interface SpreadsheetGridProps {
   selectedCoord: CellCoord
   editingCoord: CellCoord | null
   editValue: string
+  isFormatPainterActive?: boolean
   gridRef: RefObject<HTMLDivElement | null>
   onSelect: (row: number, col: number) => void
   onStartEdit: (row: number, col: number, initialValue?: string) => void
@@ -145,6 +197,7 @@ interface SpreadsheetGridProps {
   onMoveSelection: (deltaRow: number, deltaCol: number, wrap?: boolean) => void
   onJumpSelection: (row: number, col: number) => void
   onClearSelected: () => void
+  onCancelFormatPainter?: () => void
 }
 
 export function SpreadsheetGrid({
@@ -152,6 +205,7 @@ export function SpreadsheetGrid({
   selectedCoord,
   editingCoord,
   editValue,
+  isFormatPainterActive = false,
   gridRef,
   onSelect,
   onStartEdit,
@@ -162,6 +216,7 @@ export function SpreadsheetGrid({
   onMoveSelection,
   onJumpSelection,
   onClearSelected,
+  onCancelFormatPainter,
 }: SpreadsheetGridProps) {
   const cols = useMemo(
     () => Array.from({ length: sheet.colCount }, (_, c) => c),
@@ -178,6 +233,12 @@ export function SpreadsheetGrid({
     }
 
     switch (e.key) {
+      case 'Escape':
+        if (isFormatPainterActive && onCancelFormatPainter) {
+          e.preventDefault()
+          onCancelFormatPainter()
+        }
+        break
       case 'ArrowUp':
         e.preventDefault()
         onMoveSelection(-1, 0)
@@ -236,7 +297,7 @@ export function SpreadsheetGrid({
   return (
     <div
       ref={gridRef}
-      className="grid-scroll-container"
+      className={`grid-scroll-container ${isFormatPainterActive ? 'is-format-painter' : ''}`}
       tabIndex={0}
       role="grid"
       aria-label={`${sheet.name} spreadsheet grid`}

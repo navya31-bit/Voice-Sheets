@@ -1,3 +1,4 @@
+import { areCellFormatsEqual } from "./format.js";
 import {
   evaluateCellData,
   expandRange,
@@ -261,6 +262,7 @@ function evaluatePlanIntoCells(
         raw: source.raw,
         value: null,
         error: "#CYCLE!",
+        ...(source.format ? { format: source.format } : {}),
       };
     }
   }
@@ -291,7 +293,10 @@ function evaluatePlanIntoCells(
     if (!source) {
       continue;
     }
-    nextCells[ref] = evaluateCellData(source.raw, resolveRef);
+    const evaluated = evaluateCellData(source.raw, resolveRef);
+    nextCells[ref] = source.format
+      ? { ...evaluated, format: source.format }
+      : evaluated;
   }
 
   return nextCells;
@@ -412,7 +417,12 @@ function cellDataEquals(
   if (!a || !b) {
     return false;
   }
-  return a.raw === b.raw && a.value === b.value && a.error === b.error;
+  return (
+    a.raw === b.raw &&
+    a.value === b.value &&
+    a.error === b.error &&
+    areCellFormatsEqual(a.format, b.format)
+  );
 }
 
 function evaluateWorkbookPlan(
@@ -440,6 +450,7 @@ function evaluateWorkbookPlan(
         raw: source.raw,
         value: null,
         error: "#CYCLE!",
+        ...(source.format ? { format: source.format } : {}),
       };
       if (!cellDataEquals(source, nextCell)) {
         sheetCells[parsed.cellRef] = nextCell;
@@ -483,10 +494,13 @@ function evaluateWorkbookPlan(
     if (!currentSheet || !sheetCells || !source) {
       continue;
     }
-    const evaluated = evaluateCellData(
+    const baseEvaluated = evaluateCellData(
       source.raw,
       createResolver(currentSheet),
     );
+    const evaluated = source.format
+      ? { ...baseEvaluated, format: source.format }
+      : baseEvaluated;
     if (!cellDataEquals(source, evaluated)) {
       sheetCells[parsed.cellRef] = evaluated;
       changedSheets.add(parsed.sheetId);

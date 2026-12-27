@@ -1,9 +1,36 @@
 export type CellPrimitive = string | number | boolean | null;
 
+export type NumberFormatType =
+  | "general"
+  | "number"
+  | "currency"
+  | "percentage"
+  | "date";
+
+export type CellAlign = "left" | "center" | "right";
+
+export interface CellBorders {
+  top?: boolean;
+  right?: boolean;
+  bottom?: boolean;
+  left?: boolean;
+}
+
+export interface CellFormat {
+  numberFormat?: NumberFormatType;
+  fillColor?: string;
+  textColor?: string;
+  bold?: boolean;
+  italic?: boolean;
+  align?: CellAlign;
+  borders?: boolean | CellBorders;
+}
+
 export interface CellData {
   raw: string;
   value: CellPrimitive;
   error?: string;
+  format?: CellFormat;
 }
 
 export interface SheetData {

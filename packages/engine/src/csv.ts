@@ -1,18 +1,8 @@
+import { formatCellValue } from "./format.js";
 import { parseCellRef, toCellRef } from "./formula.js";
-import type { CellData, SheetData } from "./types.js";
+import type { SheetData } from "./types.js";
 
-export function formatCellValue(cell: CellData | undefined): string {
-  if (!cell) {
-    return "";
-  }
-  if (cell.error) {
-    return cell.error;
-  }
-  if (cell.value === null) {
-    return "";
-  }
-  return String(cell.value);
-}
+export { formatCellValue };
 
 function escapeCsvField(field: string): string {
   if (

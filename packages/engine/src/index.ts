@@ -39,7 +39,16 @@ export {
   type EvaluationPlan,
   type SheetBounds,
 } from "./dag.js";
-export { formatCellValue, sheetToCsv } from "./csv.js";
+export {
+  formatPrimitiveValue,
+  formatCellValue,
+  normalizeCellFormat,
+  cloneCellFormat,
+  areCellFormatsEqual,
+  setCellFormat,
+  copyFormat,
+} from "./format.js";
+export { sheetToCsv } from "./csv.js";
 export {
   addSheet,
   renameSheet,
@@ -90,24 +99,48 @@ export function getCell(
   return sheet.cells[normalizeCellRef(ref)];
 }
 
+function buildUpdatedRawCells(
+  cells: Record<string, CellData>,
+  normalizedRef: string,
+  raw: string,
+): Record<string, CellData> | null {
+  const existing = cells[normalizedRef];
+
+  if (raw === "" ? existing === undefined || existing.raw === "" : existing?.raw === raw) {
+    return null;
+  }
+
+  const nextRawCells: Record<string, CellData> = { ...cells };
+
+  if (raw === "") {
+    if (existing?.format) {
+      nextRawCells[normalizedRef] = {
+        raw: "",
+        value: null,
+        format: existing.format,
+      };
+    } else {
+      delete nextRawCells[normalizedRef];
+    }
+  } else {
+    nextRawCells[normalizedRef] = existing?.format
+      ? { raw, value: null, format: existing.format }
+      : { raw, value: null };
+  }
+
+  return nextRawCells;
+}
+
 export function setSheetCellRaw(
   sheet: SheetData,
   ref: string,
   raw: string,
 ): SheetData {
   const normalizedRef = normalizeCellRef(ref);
-  const existing = sheet.cells[normalizedRef];
+  const nextRawCells = buildUpdatedRawCells(sheet.cells, normalizedRef, raw);
 
-  if (raw === "" ? existing === undefined : existing?.raw === raw) {
+  if (!nextRawCells) {
     return sheet;
-  }
-
-  const nextRawCells: Record<string, CellData> = { ...sheet.cells };
-
-  if (raw === "") {
-    delete nextRawCells[normalizedRef];
-  } else {
-    nextRawCells[normalizedRef] = { raw, value: null };
   }
 
   return {
@@ -137,17 +170,14 @@ export function setCellRaw(
   }
 
   const normalizedRef = normalizeCellRef(ref);
-  const existing = targetSheet.cells[normalizedRef];
+  const nextRawCells = buildUpdatedRawCells(
+    targetSheet.cells,
+    normalizedRef,
+    raw,
+  );
 
-  if (raw === "" ? existing === undefined : existing?.raw === raw) {
+  if (!nextRawCells) {
     return workbook;
-  }
-
-  const nextRawCells: Record<string, CellData> = { ...targetSheet.cells };
-  if (raw === "") {
-    delete nextRawCells[normalizedRef];
-  } else {
-    nextRawCells[normalizedRef] = { raw, value: null };
   }
 
   const stagedWorkbook: WorkbookState = {
